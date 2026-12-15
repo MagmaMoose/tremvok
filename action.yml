@@ -519,7 +519,10 @@ inputs:
     default: '300'
 
   terragrunt-check-name:
-    description: 'terragrunt: name of the check run published against the head commit. Make it a required check to enforce apply-before-merge.'
+    description: |
+      terragrunt: name of the check run published against the head commit. Make it a required
+      check to enforce apply-before-merge. It also keys the pull-request comment, so runs that
+      split one estate, one per environment say, each keep their own check and comment.
     required: false
     default: 'Terragrunt apply'
 

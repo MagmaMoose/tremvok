@@ -927,7 +927,9 @@ A module widens on purpose. Which stacks use it cannot be known without evaluati
 the narrow answer, nothing, publishes a green "No Terraform stacks affected" while the change
 lands unplanned. Planning is read-only and a stack the module does not reach plans clean, so the
 wide answer costs time, not correctness. It stops at the first directory above the module that
-holds stacks, so `terraform/eurofiber/_modules/x` never plans `terraform/azure`.
+holds stacks, so `terraform/eurofiber/_modules/x` never plans `terraform/azure`. Stacks applied
+by hand count when deciding where to stop: if every stack there is excluded, the change plans
+nothing and the run warns, rather than climbing on to stacks that never include it.
 
 A stack you exclude by name, `edge-gateway-firewall` in `terragrunt-exclude` for a directory of
 that name, is the opposite case. A change inside it is not shared configuration: it belongs to a
@@ -937,6 +939,11 @@ because it sits under an excluded one (`modules/x`) is still shared code.
 
 Everything above is per changed path and the results are merged, so one pull request that edits
 a shared root and one stack plans that whole subtree once.
+
+To split one estate across several runs, one per environment on its own runner and credentials
+say, give each run the other environments' directories in `terragrunt-exclude` by path and its
+own `terragrunt-check-name`. A shared module then plans each environment's stacks in that
+environment's run only, and each run keeps its own check and its own pull-request comment.
 
 #### Rolling a change through a cluster, one node at a time
 

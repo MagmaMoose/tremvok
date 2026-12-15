@@ -9,6 +9,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Runs that split one estate keep their own plan comment.** The sticky pull-request comment is
+  keyed by `terragrunt-check-name`, so one run per environment over the same estate, each with
+  its own check name, no longer overwrite each other's comment. The default check name keeps the
+  key it always had.
+
 - **A change can pin what its plan does.** `terragrunt-plan-pin: plan.pin` names a file in each
   stack's directory whose first line is the plan summary the change is meant to produce, such as
   `Plan: 0 to add, 0 to change, 1 to destroy.` or `No changes.`. For a stack the change reached
@@ -346,6 +351,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     has no deployment slots, so there is no destination that does not take production traffic.
 
 ### Fixed
+
+- **A shared file whose stacks are all applied by hand plans nothing.** A `root.hcl` whose subtree
+  held only stacks named in `terragrunt-exclude`, or under a directory excluded by path, found no
+  pipeline stack beneath it, walked on to `terragrunt-root` and planned every stack in the estate,
+  none of which includes it. The widening now stops at the first directory that holds any stack,
+  hand-applied ones included, and the run warns that it planned nothing for that file.
 
 - **A change inside an excluded stack no longer plans the stacks beside it.** A stack named in
   `terragrunt-exclude` is applied by hand, but an edit inside it walked past it, found no
