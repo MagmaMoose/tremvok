@@ -98,13 +98,35 @@ all_stacks() {
     | sort -u
 }
 
+# Stacks applied by hand: inside a stack excluded by name, or under a directory an exclude entry
+# with a `/` names. The pipeline never touches them, but they are still stacks, so they mark the
+# subtree a shared file belongs to (see the widening below).
+owned_stacks() {
+  [[ -d "$ROOT_DIR" ]] || return 0
+  find "$ROOT_DIR" -name terragrunt.hcl -type f 2>/dev/null \
+    | while read -r hcl; do
+        dir="$(dirname "$hcl")"
+        if is_stack "$dir"; then continue; fi
+        up="$dir"
+        while [[ "$up" == "$ROOT_DIR"/* ]]; do
+          if is_excluded_stack "$up"; then
+            printf '%s\n' "$dir"
+            break
+          fi
+          up="$(dirname "$up")"
+        done
+      done \
+    | sort -u
+}
+
 changed_stacks() {
   [[ -n "$changed_file" && -f "$changed_file" ]] || tremvok::fail "discover changed needs a file of changed paths"
   # Every stack, once, outside the loop: the walk-down below asks the same question of the
   # same tree for each changed path, and find is the expensive part. Assigned from a function
   # whose own last command is `sort -u`, so the assignment cannot inherit a false test.
-  local every_stack
+  local every_stack every_owned
   every_stack="$(all_stacks)"
+  every_owned="$(owned_stacks)"
   while read -r path; do
     [[ -n "$path" ]] || continue
     # Documentation moves nothing, and a stack outside ROOT_DIR is no stack this run may apply.
@@ -156,6 +178,10 @@ changed_stacks() {
     # `$every_stack` is already filtered, so exclusions apply to the expanded set for free. A
     # path directly in ROOT_DIR answers at ROOT_DIR and therefore every stack, which is correct
     # rather than a case to suppress: a file every stack includes has changed every stack.
+    #
+    # Stacks applied by hand count when deciding where to stop, and are then left out. Without
+    # that, a `root.hcl` whose subtree holds only hand-applied stacks walked on past it and
+    # planned every stack under ROOT_DIR, none of which includes it.
     if [[ "$found" == false && "$owned" == false && "$path" == "$ROOT_DIR"/* ]]; then
       # `direct` is for a run that applies what it finds with no reviewer beyond the author, and a
       # shared file reaches stacks nobody named, with whatever was pending in them. On stderr,
@@ -176,6 +202,13 @@ changed_stacks() {
           fi
         done <<<"$every_stack"
         if [[ "$matched" == true ]]; then break; fi
+        while IFS= read -r stack; do
+          if [[ -n "$stack" && "$stack" == "$base"/* ]]; then matched=true; fi
+        done <<<"$every_owned"
+        if [[ "$matched" == true ]]; then
+          tremvok::warn "${path} reaches only stacks applied by hand under ${base}, so this run plans nothing for it." >&2
+          break
+        fi
         [[ "$base" == */* ]] || break
         base="$(dirname "$base")"
       done

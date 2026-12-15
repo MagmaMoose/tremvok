@@ -1464,3 +1464,59 @@ pin() { printf '%s\n' "$@" >terraform/aws/prod/api/plan.pin; }
   [[ "$output" == *"terragrunt-plan-pin cannot check"* ]]
   refute grep -q 'terragrunt plan' "$STUB_LOG"
 }
+
+# The comment body goes to the API in a file (`--data-binary @file`), so this curl also logs
+# what it sends.
+stub_curl_logging_bodies() {
+  stub_script curl <<'STUBEOF'
+for arg in "$@"; do
+  case "$arg" in @*) cat "${arg#@}" >>"${STUB_LOG}.bodies" ;; esac
+done
+printf 'curl %s\n' "$*" >>"${STUB_LOG}"
+case "$*" in
+  *"/reviews?"*)
+    case "$*" in *"page=1"*) printf '%s' "$APPROVERS" ;; *) printf '[]' ;; esac ;;
+  *"/pulls/"*) printf '%s' '{"user":{"login":"author"}}' ;;
+  *"/check-runs"*) printf '{"id":1}' ;;
+  *"/comments"*) printf '%s' "${EXISTING_COMMENTS:-[]}" ;;
+  *) printf '{}' ;;
+esac
+STUBEOF
+}
+
+@test "a custom check name keeps its own sticky comment, so runs that split one estate do not overwrite each other" {
+  stub_curl_logging_bodies
+  CHECK_NAME='Terragrunt apply (acc)' PR_NUMBER=42 run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$status" -eq 0 ]
+  grep -q '<!-- tremvok:terragrunt-apply-acc -->' "${STUB_LOG}.bodies"
+}
+
+@test "a check name that does not start with terragrunt is prefixed, so it cannot take another target's comment" {
+  stub_curl_logging_bodies
+  CHECK_NAME='Infra: prod' PR_NUMBER=42 run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$status" -eq 0 ]
+  grep -q '<!-- tremvok:terragrunt-infra-prod -->' "${STUB_LOG}.bodies"
+}
+
+@test "the default check name keeps the comment key it always had" {
+  stub_curl_logging_bodies
+  PR_NUMBER=42 run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$status" -eq 0 ]
+  grep -q '<!-- tremvok:terragrunt -->' "${STUB_LOG}.bodies"
+}
+
+@test "a check name with no alphanumerics gets a key of its own, not a bare terragrunt-" {
+  stub_curl_logging_bodies
+  CHECK_NAME='---' PR_NUMBER=42 run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$status" -eq 0 ]
+  ! grep -q '<!-- tremvok:terragrunt- -->' "${STUB_LOG}.bodies"
+  grep -Eq '<!-- tremvok:terragrunt-[0-9]+ -->' "${STUB_LOG}.bodies"
+}
+
+@test "a check name of just Terragrunt does not take the default run's comment" {
+  stub_curl_logging_bodies
+  CHECK_NAME='Terragrunt' PR_NUMBER=42 run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$status" -eq 0 ]
+  ! grep -q '<!-- tremvok:terragrunt -->' "${STUB_LOG}.bodies"
+  grep -q '<!-- tremvok:terragrunt-name -->' "${STUB_LOG}.bodies"
+}

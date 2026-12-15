@@ -299,3 +299,44 @@ firewall_beside_stacks() {
   [[ "$output" != *"terraform/aws/prod/x"* ]]
   [[ "$output" != *"terraform/gcp/prod/y"* ]]
 }
+
+# ── a shared file stops at the stacks it belongs to, hand-applied ones included ──────────
+# What this prevents: a root.hcl whose subtree held only hand-applied stacks found nothing to
+# plan beneath it, walked on to ROOT_DIR, and planned every stack in the estate, none of which
+# includes it. An approval would have applied whatever was pending in all of them.
+
+@test "a shared file whose stacks are all applied by hand plans nothing, not every stack under the root" {
+  touch terraform/oci/root.hcl
+  printf 'terraform/oci/root.hcl\n' >changed.txt
+  stacks="$(EXCLUDE_SEGMENTS='modules network' bash "${SCRIPTS}/terragrunt-discover.sh" changed changed.txt 2>warned.txt)"
+  [ -z "$stacks" ]
+  grep -q 'terraform/oci/root.hcl reaches only stacks applied by hand' warned.txt
+}
+
+@test "a run that excludes another environment's directory plans nothing for that environment's shared files" {
+  # One run per environment over one estate: the dev run excludes terraform/oci/prod by
+  # directory. oci's root.hcl reaches only prod's stacks, so the dev run plans none of aws.
+  touch terraform/oci/root.hcl
+  printf 'terraform/oci/root.hcl\n' >changed.txt
+  EXCLUDE_SEGMENTS='modules terraform/oci/prod' run bash "${SCRIPTS}/terragrunt-discover.sh" changed changed.txt
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"terraform/aws/"* ]]
+}
+
+@test "a shared file beside both pipeline and hand-applied stacks still plans the pipeline ones" {
+  firewall_beside_stacks
+  printf 'terraform/aws/root.hcl\n' >changed.txt
+  EXCLUDE_SEGMENTS='modules firewall' run bash "${SCRIPTS}/terragrunt-discover.sh" changed changed.txt
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"terraform/aws/prod/eu-west-1/api"* ]]
+  [[ "$output" != *"firewall"* ]]
+}
+
+@test "a module still widens past a terragrunt.hcl that sits under an excluded segment" {
+  # modules/tremvok-api holds a terragrunt.hcl in this fixture. It is shared code, not a stack
+  # applied by hand, so it must not stop the widening at its own directory.
+  printf 'terraform/aws/modules/tremvok-api/main.tf\n' >changed.txt
+  run bash "${SCRIPTS}/terragrunt-discover.sh" changed changed.txt
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"terraform/aws/prod/eu-west-1/api"* ]]
+}

@@ -955,8 +955,9 @@ fi
 
 # ── the pull-request comment ─────────────────────────────────────────────────────────────
 # Rendered against gate_pr, so a merge comments on the pull request it was merged from. One
-# sticky comment keyed `<!-- tremvok:terragrunt -->`, edited in place by notify-pr.sh, so the
-# merged pull request's plan comment gains the apply outcome rather than a second comment.
+# sticky comment per check name (`<!-- tremvok:terragrunt -->` for the default), edited in place
+# by notify-pr.sh, so the merged pull request's plan comment gains the apply outcome rather than
+# a second comment.
 gate_section=""
 if [[ -n "$gate_pr" ]]; then
   if [[ "$may_apply" == true ]]; then
@@ -1011,9 +1012,32 @@ render_comment() {
   } >"${WORK_DIR}/comment.md"
 }
 
+# Keyed by the check name, so runs that split one estate (one per environment, say) each keep
+# their own comment instead of overwriting one. The default check keeps the key it always had.
+comment_key() {
+  local slug
+  if [[ "$CHECK_NAME" == "Terragrunt apply" ]]; then
+    printf 'terragrunt'
+    return 0
+  fi
+  slug="$(printf '%s' "$CHECK_NAME" | tr '[:upper:]' '[:lower:]' | tr -cs '[:alnum:]' '-' | sed -e 's/^-*//' -e 's/-*$//')"
+  # A name with no alphanumerics has no slug to use, and a name that is only "terragrunt" would
+  # take the default run's key; give each a key of its own. Names that differ only in
+  # punctuation still share a slug, so keep check names distinguishable by their words.
+  if [[ -z "$slug" ]]; then
+    slug="$(printf '%s' "$CHECK_NAME" | cksum | cut -d' ' -f1)"
+  elif [[ "$slug" == "terragrunt" ]]; then
+    slug="terragrunt-name"
+  fi
+  case "$slug" in
+    terragrunt*) printf '%s' "$slug" ;;
+    *) printf 'terragrunt-%s' "$slug" ;;
+  esac
+}
+
 post_comment() {
   [[ -n "$gate_pr" ]] || return 0
-  PR_NUMBER="$gate_pr" COMMENT_KEY="terragrunt" BODY_FILE="${WORK_DIR}/comment.md" \
+  PR_NUMBER="$gate_pr" COMMENT_KEY="$(comment_key)" BODY_FILE="${WORK_DIR}/comment.md" \
     "${here}/notify-pr.sh" || tremvok::warn "the plan comment did not post."
 }
 
