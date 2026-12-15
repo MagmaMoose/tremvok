@@ -13,6 +13,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   keyed by `terragrunt-check-name`, so one run per environment over the same estate, each with
   its own check name, no longer overwrite each other's comment. The default check name keeps the
   key it always had.
+  A run on a custom name moves to a new comment key, so a pull request open across the upgrade
+  carries the old `terragrunt` comment beside the new one.
 
 - **A change can pin what its plan does.** `terragrunt-plan-pin: plan.pin` names a file in each
   stack's directory whose first line is the plan summary the change is meant to produce, such as

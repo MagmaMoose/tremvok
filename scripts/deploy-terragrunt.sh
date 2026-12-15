@@ -1021,6 +1021,14 @@ comment_key() {
     return 0
   fi
   slug="$(printf '%s' "$CHECK_NAME" | tr '[:upper:]' '[:lower:]' | tr -cs '[:alnum:]' '-' | sed -e 's/^-*//' -e 's/-*$//')"
+  # A name with no alphanumerics has no slug to use, and a name that is only "terragrunt" would
+  # take the default run's key; give each a key of its own. Names that differ only in
+  # punctuation still share a slug, so keep check names distinguishable by their words.
+  if [[ -z "$slug" ]]; then
+    slug="$(printf '%s' "$CHECK_NAME" | cksum | cut -d' ' -f1)"
+  elif [[ "$slug" == "terragrunt" ]]; then
+    slug="terragrunt-name"
+  fi
   case "$slug" in
     terragrunt*) printf '%s' "$slug" ;;
     *) printf 'terragrunt-%s' "$slug" ;;
