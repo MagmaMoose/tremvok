@@ -1509,7 +1509,7 @@ STUBEOF
   stub_curl_logging_bodies
   CHECK_NAME='---' PR_NUMBER=42 run bash "${SCRIPTS}/deploy-terragrunt.sh"
   [ "$status" -eq 0 ]
-  ! grep -q '<!-- tremvok:terragrunt- -->' "${STUB_LOG}.bodies"
+  refute grep -q '<!-- tremvok:terragrunt- -->' "${STUB_LOG}.bodies"
   grep -Eq '<!-- tremvok:terragrunt-[0-9]+ -->' "${STUB_LOG}.bodies"
 }
 
@@ -1517,6 +1517,6 @@ STUBEOF
   stub_curl_logging_bodies
   CHECK_NAME='Terragrunt' PR_NUMBER=42 run bash "${SCRIPTS}/deploy-terragrunt.sh"
   [ "$status" -eq 0 ]
-  ! grep -q '<!-- tremvok:terragrunt -->' "${STUB_LOG}.bodies"
+  refute grep -q '<!-- tremvok:terragrunt -->' "${STUB_LOG}.bodies"
   grep -q '<!-- tremvok:terragrunt-name -->' "${STUB_LOG}.bodies"
 }
