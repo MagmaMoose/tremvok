@@ -630,9 +630,13 @@ can't write.
 
 ### `401` on `POST /v1/deployments`
 
-`authorize()` is deny-by-default. The token failed one of: signature, issuer, audience, or the
-owner allowlist. Check `TREMVOK_ALLOWED_OWNERS` is set (empty denies everyone) and that
-`api-audience` on the action matches `TREMVOK_OIDC_AUDIENCE` on the function.
+The token failed a check: signature, issuer, audience, expiry, or a `kid` the issuer doesn't
+publish. The `detail` field names the check. Compare `api-audience` on the action with
+`TREMVOK_OIDC_AUDIENCE` on the function, and check the issuer against `TREMVOK_OIDC_ISSUERS`.
+
+A `403` with `is not allowed to record deployments here` is the owner allowlist. `authorize()` is
+deny-by-default, so check `TREMVOK_ALLOWED_OWNERS` is set. An empty value denies everyone.
+See the [error table](api.md#errors) for every `detail` string.
 
 The action never fails a deploy because the record didn't land. A deploy that worked and a record
 that didn't is a successful deploy.
