@@ -1,12 +1,12 @@
 {
   "name": "tremvok",
   "description": "One composite GitHub action with ten deployment targets (github-pages, cloudflare-docs, cloudflare-workers, azure-functions-zip, azure-apim-policy, gitops-pr, s3-cloudfront, lambda-zip, terragrunt, ansible), plus an optional FastAPI deployment-record service on Lambda.",
-  "generated": "2026-12-16",
+  "generated": "2026-12-20",
   "generated_for": "agents \u2014 read this before grepping the tree",
   "surfaces": {
     "action": {
       "entrypoint": "action.yml",
-      "note": "Glue only. One action, ten targets selected by `target`; every decision lives in scripts/, which is bats-tested and bash 3.2-compatible. An input belonging to another target is a hard error, checked first, before the checkout.",
+      "note": "Glue only. One action, eleven targets selected by `target`; every decision lives in scripts/, which is bats-tested and bash 3.2-compatible. An input belonging to another target is a hard error, checked first, before the checkout.",
       "scripts": {
         "scripts/access-covers.sh": "target: cloudflare-docs. refuses to publish unless a Cloudflare Access application covers <host>/<path>; covered / not covered / could-not-tell are never collapsed",
         "scripts/approval-gate.sh": "independent approvers; exits non-zero rather than reporting 'nobody'",
@@ -17,6 +17,7 @@
         "scripts/collect-outcome.sh": "one status every sink shares; a plan-only run is a success, a skip is a skip",
         "scripts/deploy-ansible.sh": "pinned ansible over SSH; secrets to 0600 files under RUNNER_TEMP; second check-mode run proves idempotence",
         "scripts/deploy-gitops-pr.sh": "target: gitops-pr. Routes by event: a published release opens the first overlay's deploy PR; a push resolves the merged PR (resolve-merged-pr.sh) and promotes what it changed to the next overlay; gitops-tag deploys by hand. Preview deploys nothing.",
+        "scripts/deploy-kubernetes-preview.sh": "target: kubernetes-preview (ADR 0009). Applies nothing: Flux Operator builds the per-PR preview. Opens a GitHub deployment for the head, waits for the Kustomization to be Ready with lastAppliedRevision naming that SHA, then success with the URL; closed/unlabeled marks the deployments inactive.",
         "scripts/gitops-preview-claim.sh": "gitops-pr on a pull request, with gitops-preview-labels: one open PR per preview label. The earliest labeled event holds it; later claims lose the label and get a sticky comment naming the holder. Comment state guards release; closing takes the label off. Deploys nothing.",
         "scripts/gitops-open-pr.sh": "gitops-pr: one overlay's deploy PR over the REST API with curl. Rewrites only the newTag line (yq to locate, sed to write), commits with the contents API on a new branch per tag, reads it back, supersedes older open PRs, never moves an overlay backwards.",
         "scripts/deploy-azure-apim-policy.sh": "target: azure-apim-policy. az rest PUT of each policy document into an API that already exists; reads every scope first and puts it back if any document is refused; refuses a document for a missing operation",

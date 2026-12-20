@@ -17,6 +17,7 @@ reaches you through `@v2` rather than through nine copy-paste edits.
 | [`azure-apim-policy.yml`](azure-apim-policy.yml) | `azure-apim-policy` | policies on an existing Azure API Management API |
 | [`gitops-pr.yml`](gitops-pr.yml) | `gitops-pr` | a released image deployed through kustomize overlays, by pull request |
 | [`gitops-preview-claim.yml`](gitops-preview-claim.yml) | `gitops-pr` | one open pull request per preview label, for a label-driven preview controller |
+| [`kubernetes-preview.yml`](kubernetes-preview.yml) | `kubernetes-preview` | a fresh preview per labelled pull request on a Flux cluster, reported as a GitHub deployment |
 
 They differ only in `target:` and that target's inputs. Everything shared (`mode`,
 `verify-url`, the notification sinks) is spelled the same way in all seven, which is the

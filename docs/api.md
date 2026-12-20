@@ -124,7 +124,7 @@ Every error body has a `detail` field. For a `422`, `detail` is a list of field 
 
 | Status | Route | `detail` | Cause |
 | --- | --- | --- | --- |
-| `401` | both `/v1` routes | `missing bearer token` | No `Authorization` header, or it doesn't start with `Bearer `. |
+| `401` | both `/v1` routes | `missing bearer token` | No `Authorization` header, or it doesn't start with `Bearer` and a space. |
 | `401` | both `/v1` routes | `unsupported token algorithm '<alg>'` | The token's `alg` isn't `RS256`. |
 | `401` | both `/v1` routes | `token header has no kid` | The token header has no `kid`. |
 | `401` | both `/v1` routes | `issuer published no key with kid '<kid>'` | No key in the issuer's JWKS, even after a refetch. |

@@ -23,15 +23,16 @@ that belongs to another target is a hard error naming both, before the checkout.
 | `azure-functions-zip` | Publish a zip to an Azure Function App, then wait for it to answer |
 | `azure-apim-policy` | Publish policy documents to an API Management API, all or nothing |
 | `gitops-pr` | Open a deploy PR per kustomize overlay, the next when one merges |
+| `kubernetes-preview` | Wait for a per-PR Flux preview at the head SHA, then report its URL |
 
 ## Inputs
 
-`MagmaMoose/tremvok@v2` takes 145 inputs. `target` is the only one that
+`MagmaMoose/tremvok@v2` takes 150 inputs. `target` is the only one that
 is required.
 
 | Input | Applies to | Default | Description |
 | --- | --- | --- | --- |
-| `target` | the selector | not set | The deployment target. One of: github-pages Build an MkDocs site strictly and publish it to GitHub Pages. s3-cloudfront Sync a built static site to S3 and invalidate CloudFront. lambda-zip Publish a Lambda package to S3, update the function, move an alias. terragrunt Discover, plan and (on an approval) apply Terragrunt stacks. ansible Run an Ansible playbook over SSH, then prove it is idempotent. cloudflare-workers Deploy a Worker and its static assets with Wrangler. cloudflare-docs Build an MkDocs site strictly and publish it to Cloudflare Workers Static Assets, behind the docs router. azure-functions-zip Publish a zip to an Azure Function App, then wait for it to answer. azure-apim-policy Publish policy documents to an existing Azure API Management API, putting the previous ones back if any is refused. gitops-pr Deploy a released image through kustomize overlays by pull request: one per overlay, the next opened when one merges. |
+| `target` | the selector | not set | The deployment target. One of: github-pages Build an MkDocs site strictly and publish it to GitHub Pages. s3-cloudfront Sync a built static site to S3 and invalidate CloudFront. lambda-zip Publish a Lambda package to S3, update the function, move an alias. terragrunt Discover, plan and (on an approval) apply Terragrunt stacks. ansible Run an Ansible playbook over SSH, then prove it is idempotent. cloudflare-workers Deploy a Worker and its static assets with Wrangler. cloudflare-docs Build an MkDocs site strictly and publish it to Cloudflare Workers Static Assets, behind the docs router. azure-functions-zip Publish a zip to an Azure Function App, then wait for it to answer. azure-apim-policy Publish policy documents to an existing Azure API Management API, putting the previous ones back if any is refused. gitops-pr Deploy a released image through kustomize overlays by pull request: one per overlay, the next opened when one merges. kubernetes-preview Report a per-pull-request preview a Flux cluster builds: wait for it at the head SHA, then a GitHub deployment with its URL. |
 | `mode` | all | `auto` | What this run should do. One of: auto (default) push to the default branch = deploy, pull\_request = preview, workflow\_dispatch = deploy (pinned to the default branch). deploy Publish to the environment. preview Publish somewhere disposable; production is untouched. rollback Re-publish a previously published version. |
 | `environment` | all | not set | Logical environment name, surfaced in notifications and the deployment record. Defaults to "production" (deploy) or "preview". |
 | `working-directory` | all | `.` | Directory to run in. Paths in the other inputs are relative to it. |
@@ -160,6 +161,11 @@ is required.
 | `gitops-prereleases-until` | `gitops-pr` | not set | gitops-pr: the overlay a prerelease stops at, by name (`acc`) or path, for release candidates. Empty (the default) sends a prerelease through every overlay like a stable release, when `gitops-prereleases` is on. Set, a prerelease's deploy PRs stop at this overlay. A stable release whose own prerelease this overlay already runs (v1.4.0 while acc runs v1.4.0-rc.2) starts at the overlay after it: the signed-off candidate reaches production under its stable tag, without a second deploy to acceptance. A stable release with no candidate running there starts at the first overlay, as usual, so production only ever gets what acceptance ran. It cannot be the last overlay. |
 | `gitops-preview-labels` | `gitops-pr` | not set | gitops-pr: labels that each claim one preview environment, one per line, for a controller that deploys the open pull request carrying a label: Flux Operator's `GitHubPullRequest` input provider with `filter.labels` and `filter.limit: 1`. Empty (the default) leaves labels alone. deploy/preview-1 deploy/preview-2 On a pull request run, the first pull request to take a label holds it, and one that takes it later loses the label again, with a comment naming the holder. Taking the label off, or closing the pull request, releases it; closing also takes the label off, so a reopened pull request does not take the environment back. Nothing is deployed: the controller does that. Run it on `pull_request` `labeled`, `unlabeled` and `closed`, with a concurrency group per label. |
 | `gitops-preview-urls` | `gitops-pr` | not set | gitops-pr: each preview environment's URL, as a JSON object from a label in `gitops-preview-labels` to its URL, for the comment on the pull request that holds it. Optional. |
+| `k8s-preview-label` | `kubernetes-preview` | `nievah/preview` | kubernetes-preview: the label that asks the cluster for a preview, the one its Flux Operator input provider filters on. A pull request without it has no preview and the run does nothing. |
+| `k8s-preview-kustomization` | `kubernetes-preview` | not set | kubernetes-preview: the Flux Kustomization the cluster makes for a pull request's preview, as `<namespace>/<name>`. `{repo}` stands for the repository's name (lower case) and `{number}` for the pull request's. The run reads it with kubectl, so the runner needs `get` on Kustomizations there. Default `previews/pv-{repo}-{number}`. |
+| `k8s-preview-url` | `kubernetes-preview` | not set | kubernetes-preview: the preview's URL, with the same `{repo}` and `{number}` placeholders, e.g. `https://pr-{number}.{repo}.preview.example.com`. It goes on the deployment status the end-to-end suite starts from. Required. |
+| `k8s-preview-timeout` | `kubernetes-preview` | `900` | kubernetes-preview: seconds to wait for the Kustomization to be Ready at the head SHA before the run fails. At least 30. |
+| `k8s-preview-interval` | `kubernetes-preview` | `10` | kubernetes-preview: seconds between two reads of the Kustomization. |
 | `verify-url` | all | not set | Post-deploy: the URL that must answer. Empty skips verification. Catches the deploy that uploaded but did not bind, the one failure that otherwise looks green. |
 | `verify-header` | all | not set | Post-deploy: a response header that must be present on `verify-url` (e.g. content-security-policy). |
 | `verify-header-match` | all | not set | Post-deploy: an extended regex the `verify-header` value must match. |
@@ -173,7 +179,7 @@ is required.
 | `teams-webhook` | all | not set | Microsoft Teams incoming-webhook URL. Empty means the sink is off. Never fails the deploy. |
 | `api-url` | all | not set | Base URL of a Tremvok API to record this deployment with. Authenticates with a GitHub OIDC token, so the repository stores no credential. Empty means no record is kept. |
 | `api-audience` | all | `tremvok` | OIDC audience the Tremvok API expects. |
-| `auth-token` | all | `${{ github.token }}` | Token used for the pull-request comment and the check run. Needs `pull-requests: write` and, for the terragrunt target, `checks: write`. For gitops-pr it also opens the deploy PRs, so it needs `contents: write`, and it must be an App token: a pull request opened with GITHUB\_TOKEN starts no workflow, so its required checks never report. Preview claims (`gitops-preview-labels`) need only `pull-requests: write`, and GITHUB\_TOKEN will do. |
+| `auth-token` | all | `${{ github.token }}` | Token used for the pull-request comment and the check run. Needs `pull-requests: write` and, for the terragrunt target, `checks: write`. For gitops-pr it also opens the deploy PRs, so it needs `contents: write`, and it must be an App token: a pull request opened with GITHUB\_TOKEN starts no workflow, so its required checks never report. Preview claims (`gitops-preview-labels`) need only `pull-requests: write`, and GITHUB\_TOKEN will do. kubernetes-preview writes deployments, so it needs `deployments: write`, and it must be an App token for the same reason: a deployment status written with GITHUB\_TOKEN starts no workflow, so the end-to-end suite never runs. |
 | `allow-fork-preview` | all | `false` | Let a fork pull request attempt a deploy. Off by default and almost always wrong: a fork cannot read secrets, so this only converts an honest skip into an auth error. |
 | `allow-dispatch-from-any-ref` | all | `false` | Let a manual run deploy from a branch other than the default one. Off by default, publishing a topic branch to production usually is not what "Run workflow" meant. |
 
@@ -184,7 +190,7 @@ is required.
 | `target` | The deployment target this run used. |
 | `mode` | The resolved mode: deploy, preview or rollback. |
 | `environment` | The resolved environment name. |
-| `url` | URL of what was deployed, when the target produces one. For gitops-pr, the deploy PR this run opened or refreshed. |
+| `url` | URL of what was deployed, when the target produces one. For gitops-pr, the deploy PR this run opened or refreshed. For kubernetes-preview, the preview once it is up. |
 | `deployed` | true when something was actually deployed (false for a skip). |
 | `verified` | true when post-deploy verification ran and passed. |
 | `skipped` | true when the run skipped (fork pull request, or no credential). |
@@ -192,7 +198,7 @@ is required.
 | `record-id` | Identifier returned by the Tremvok API, when api-url is set. |
 | `site-dir` | github-pages: absolute path to the built site. |
 | `pages-toolchain` | github-pages: the toolchain actually used, uv or pip. |
-| `version-id` | lambda-zip, cloudflare-workers, azure-functions-zip, azure-apim-policy, gitops-pr: the published version. A Lambda version number, a Worker Version ID, the package sha256, the sha256 of the policy set — Azure exposes no per-deploy content hash of its own — or the image tag a deploy PR moves to. |
+| `version-id` | lambda-zip, cloudflare-workers, azure-functions-zip, azure-apim-policy, gitops-pr, kubernetes-preview: the published version. A Lambda version number, a Worker Version ID, the package sha256, the sha256 of the policy set — Azure exposes no per-deploy content hash of its own — the image tag a deploy PR moves to, or the head SHA a preview runs. |
 | `stacks` | terragrunt: how many stacks this run discovered. |
 | `plan-changes` | terragrunt: how many of those stacks planned with a diff. |
 | `applied` | terragrunt: true when this run applied, false when it only planned. |
@@ -200,6 +206,7 @@ is required.
 | `idempotent` | ansible: true when the second check-mode run found nothing left to change. |
 | `gitops-result` | gitops-pr: what the run did: `created`, `refreshed`, `unchanged` (the overlay already runs the tag), `skipped` (it runs a newer one, or a newer deploy PR is open) or `planned` (dry run). Empty when there was nothing to deploy. |
 | `gitops-preview-result` | gitops-pr: with gitops-preview-labels, what a pull request run did with its claim: `claimed` (it holds the label), `refused` (another pull request holds it, so the label came off), `released` (it held the label and let it go) or `ignored` (the event changed no claim of its own). Empty on any other run. |
+| `k8s-preview-result` | kubernetes-preview: what the run did: `ready` (the preview runs the head and its deployment says so), `torn-down` (closed or unlabelled: its deployments are marked inactive), `ignored` (no preview label, or an event that changes nothing) or `planned` (dry run). |
 
 ## Required permissions
 
@@ -291,6 +298,14 @@ permissions:
 permissions:
   contents: read        # deploys: an App token in auth-token opens the deploy PRs
   pull-requests: write  # preview claims with GITHUB_TOKEN: the labels and comments
+```
+
+### `target: kubernetes-preview`
+
+```yaml
+permissions:
+  deployments: write    # the deployment and its statuses, by an App token in auth-token
+  pull-requests: write  # the sticky preview comment
 ```
 
 `target: github-pages` is the one target the action cannot finish on its own:

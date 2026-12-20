@@ -55,9 +55,9 @@ For suite promotions, see [Setup](https://magmamoose.github.io/tremvok/setup/).
 
 ## What it does
 
-- **Ten targets, one action**: `github-pages`, `cloudflare-docs`, `cloudflare-workers`,
+- **Eleven targets, one action**: `github-pages`, `cloudflare-docs`, `cloudflare-workers`,
   `azure-functions-zip`, `azure-apim-policy`, `s3-cloudfront`, `lambda-zip`, `terragrunt`,
-  `ansible`, `gitops-pr`. `target` is the only required input.
+  `ansible`, `gitops-pr`, `kubernetes-preview`. `target` is the only required input.
 - **Every input is checked against the target.** An input belonging to another target is a
   hard error naming both, before the checkout, never a silent no-op. That is what stops a
   target enum from becoming a listing that cannot say what it does.
@@ -79,7 +79,7 @@ For suite promotions, see [Setup](https://magmamoose.github.io/tremvok/setup/).
 
 | Input | Applies to | What it does |
 | --- | --- | --- |
-| `target` | — | `github-pages` · `cloudflare-docs` · `cloudflare-workers` · `azure-functions-zip` · `azure-apim-policy` · `s3-cloudfront` · `lambda-zip` · `terragrunt` · `ansible` · `gitops-pr`. Required. |
+| `target` | — | `github-pages` · `cloudflare-docs` · `cloudflare-workers` · `azure-functions-zip` · `azure-apim-policy` · `s3-cloudfront` · `lambda-zip` · `terragrunt` · `ansible` · `gitops-pr` · `kubernetes-preview`. Required. |
 | `mode` | all | `auto` (default) reads the event: push = deploy, pull request = preview. |
 | `artifact-path` | s3, lambda, cloudflare, functions | The built artifact. A directory, or a `.zip`. |
 | `aws-role-to-assume` | the AWS targets | Role assumed with this run's OIDC token. |
