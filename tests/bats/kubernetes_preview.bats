@@ -47,6 +47,7 @@ status=200 body='[]'
 case "${method} ${path}" in
   "GET deployments?"*)
     echo "LIST ${path#*\?}" >>"${STATE}/writes.log"
+    [ -e "${STATE}/list-forbidden" ] && status=403
     body="$(cat "${STATE}/deployments.json")" ;;
   "POST deployments")
     echo "DEPLOY $(jq -c . "$data")" >>"${STATE}/writes.log"
@@ -54,7 +55,7 @@ case "${method} ${path}" in
   "POST deployments/"*"/statuses")
     id="${path#deployments/}"; id="${id%/statuses}"
     state="$(jq -r .state "$data")"
-    echo "STATUS ${id} ${state} $(jq -c '{description, environment_url}' "$data")" >>"${STATE}/writes.log"
+    echo "STATUS ${id} ${state} $(jq -c '{description, environment_url, auto_inactive}' "$data")" >>"${STATE}/writes.log"
     if [ "$(cat "${STATE}/status-down-${state}" 2>/dev/null)" = yes ]; then status=503 body='{"message":"down"}'
     else status=201 body='{}'; fi ;;
   *) status=404 body='{"message":"Not Found"}' ;;
@@ -108,6 +109,9 @@ writes() { cat "${STATE}/writes.log"; }
   writes | grep -q "\"ref\":\"${SHA}\",\"environment\":\"preview-pr-7\""
   writes | grep -q '"required_contexts":\[\]'
   writes | grep -q "STATUS 99 in_progress"
+  # Only the success retires the earlier heads' deployments.
+  writes | grep -q 'STATUS 99 in_progress .*"auto_inactive":false'
+  writes | grep -q 'STATUS 99 success .*"auto_inactive":true'
   writes | grep -q 'STATUS 99 success .*"environment_url":"https://pr-7.app.preview.example"'
   [ "$(output_value result)" = ready ]
   [ "$(output_value url)" = "https://pr-7.app.preview.example" ]
@@ -167,6 +171,28 @@ writes() { cat "${STATE}/writes.log"; }
   writes | grep -q "STATUS 11 inactive"
   writes | grep -q "STATUS 12 inactive"
   refute grep -q kubectl "$STUB_LOG"
+  [ "$(output_value result)" = torn-down ]
+}
+
+@test "closing a pull request that never had the label touches nothing" {
+  event closed "" bug
+
+  run bash "${SCRIPTS}/deploy-kubernetes-preview.sh"
+
+  [ "$status" -eq 0 ]
+  [ "$(output_value result)" = ignored ]
+  refute grep -q curl "$STUB_LOG"
+}
+
+@test "a deployment list GitHub refuses on close only warns: the cluster tears down" {
+  event closed "" nievah/preview
+  echo '{"message": "Resource not accessible by integration"}' >"${STATE}/deployments.json"
+  touch "${STATE}/list-forbidden"
+
+  run bash "${SCRIPTS}/deploy-kubernetes-preview.sh"
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"could not list"* ]]
   [ "$(output_value result)" = torn-down ]
 }
 

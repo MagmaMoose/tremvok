@@ -116,12 +116,14 @@ http() {
 
 reason() { jq -r '.message // empty' "${WORK}/response" 2>/dev/null | head -c 300; }
 
-# status ID STATE DESCRIPTION [URL]: one deployment status. A status that cannot be written
+# status ID STATE DESCRIPTION [URL]: one deployment status. A success marks the earlier heads'
+# deployments in the environment inactive (GitHub's auto_inactive), so one deployment per pull
+# request reads active. A status that cannot be written
 # is a warning for every state but the last word on a preview, which the caller decides.
 status() {
   local body code
   body="$(jq -n --arg s "$2" --arg d "${3:0:140}" --arg u "${4:-}" --arg l "$RUN_URL" \
-    '{state: $s, description: $d, log_url: $l, auto_inactive: false}
+    '{state: $s, description: $d, log_url: $l, auto_inactive: ($s == "success")}
      + (if $u != "" then {environment_url: $u} else {} end)')"
   code="$(http POST "${API}/deployments/${1}/statuses" "$body")"
   [[ "$code" == 201 ]] && return 0
@@ -130,15 +132,22 @@ status() {
 }
 
 # ── teardown: the cluster deletes the preview; GitHub is told it is gone ────────────────────
-if [[ "$action" == "closed" || ( "$action" == "unlabeled" && "$event_label" == "$LABEL" ) ]]; then
+# A closed pull request still carries its labels; an unlabelled one has already lost the label,
+# so that case keys on the event's own. A closed pull request without the label had no preview.
+if [[ ( "$action" == "closed" && "$has_label" == true ) || ( "$action" == "unlabeled" && "$event_label" == "$LABEL" ) ]]; then
   if tremvok::is_true "$DRY_RUN"; then
     tremvok::log "dry run: would mark the ${environment} deployments inactive"
     tremvok::set_output result planned
     exit 0
   fi
   code="$(http GET "${API}/deployments?environment=${environment}&per_page=100")"
-  [[ "$code" == 200 ]] || tremvok::fail "could not list the ${environment} deployments (HTTP ${code}): $(reason)"
-  ids="$(jq -r '.[].id' "${WORK}/response")"
+  ids=""
+  if [[ "$code" == 200 ]]; then
+    ids="$(jq -r '.[].id' "${WORK}/response")"
+  else
+    # The cluster does the teardown; a list GitHub refuses leaves a stale link, not a preview.
+    tremvok::warn "could not list the ${environment} deployments (HTTP ${code}): $(reason)"
+  fi
   failed=0
   for id in $ids; do
     status "$id" inactive "The preview was taken down" || failed=1

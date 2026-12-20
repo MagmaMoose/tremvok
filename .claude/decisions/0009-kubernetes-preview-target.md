@@ -42,8 +42,11 @@ Add `target: kubernetes-preview`, run on `pull_request` (`opened`, `reopened`, `
   would test the old code and pass.
 - A missing Kustomization or a `Ready=False` one is waited on, because the provider may not have
   polled and Flux retries; the timeout's failure status carries what the cluster last said.
-- Closing the pull request or taking the label off marks its deployments `inactive`. The
-  cluster tears the preview down; the run touches no cluster.
+- The success status retires the earlier heads' deployments (`auto_inactive`), so one
+  deployment per pull request reads active.
+- Closing a labelled pull request or taking the label off marks its deployments `inactive`; a
+  list GitHub refuses only warns. The cluster tears the preview down; the run touches no
+  cluster. A pull request closed without the label had no preview, and nothing is called.
 - The job itself is the check on the head. A success status GitHub does not accept fails the
   run, because nothing would then test the preview.
 
