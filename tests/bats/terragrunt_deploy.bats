@@ -53,6 +53,10 @@ STUBEOF
 #!/usr/bin/env bash
 printf 'curl %s\n' "$*" >>"${STUB_LOG}"
 case "$*" in
+  *"/actions/runs/"*)
+    printf '%s' "${PARENT_RUN:-{\}}"; exit "${PARENT_RUN_EXIT:-0}" ;;
+  *"/contents/"*"ref=main"*) printf '{"sha":"%s"}' "${DEFAULT_BLOB:-blob1}" ;;
+  *"/contents/"*) printf '{"sha":"%s"}' "${RUN_BLOB:-blob1}" ;;
   *"/commits/"*"/pulls"*)
     printf '%s' "${MERGED_PULLS:-[]}"; exit "${MERGED_PULLS_EXIT:-0}" ;;
   *"/reviews?"*)
@@ -1519,4 +1523,159 @@ STUBEOF
   [ "$status" -eq 0 ]
   refute grep -q '<!-- tremvok:terragrunt -->' "${STUB_LOG}.bodies"
   grep -q '<!-- tremvok:terragrunt-name -->' "${STUB_LOG}.bodies"
+}
+
+# ── a dispatched leg, authorised by the run that dispatched it ──────────────────────────────
+# The leg is a workflow_dispatch; everything that authorises it is read from the parent run,
+# stubbed here as PARENT_RUN. Its defaults describe a run the leg accepts; each test breaks one.
+
+# parent_run <event> [field=json ...] — a run of the caller workflow, in progress, from main.
+parent_run() {
+  local event="$1"; shift
+  local branch=main
+  [[ "$event" == "pull_request_review" ]] && branch=feature
+  PARENT_RUN="$(jq -cn --arg e "$event" --arg b "$branch" '{
+    repository: {full_name: "MagmaMoose/infra"},
+    path: ".github/workflows/terragrunt.yml",
+    status: "in_progress", event: $e, head_branch: $b, head_sha: "abc123",
+    pull_requests: [{number: 42}],
+    actor: {login: "bot"}, triggering_actor: {login: "operator"}
+  }')"
+  local kv
+  for kv in "$@"; do
+    PARENT_RUN="$(jq -c --argjson v "${kv#*=}" ".${kv%%=*} = \$v" <<<"$PARENT_RUN")"
+  done
+  export PARENT_RUN
+}
+
+leg() {
+  export EVENT_NAME=workflow_dispatch AUTHORISED_BY_RUN=99 \
+    AUTHORISING_WORKFLOW=terragrunt.yml DEFAULT_BRANCH=main GITHUB_ACTOR=github-actions
+}
+
+approved_this_commit() {
+  export APPROVERS='[{"user":{"login":"reviewer"},"state":"APPROVED","commit_id":"abc123","submitted_at":"2026-08-18T10:00:00Z"}]'
+}
+
+@test "dispatched leg: a review run of the same pull request and commit applies, and reads the run rather than its inputs" {
+  leg; parent_run pull_request_review; approved_this_commit
+  PR_NUMBER=42 run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$status" -eq 0 ]
+  [ "$(output_value applied)" = "true" ]
+  [ "$(output_value approvers)" = "@reviewer" ]
+  grep -q '/actions/runs/99' "$STUB_LOG"
+  grep -q 'terragrunt apply' "$STUB_LOG"
+}
+
+@test "dispatched leg: a review run applies only on an approval given for this commit" {
+  leg; parent_run pull_request_review; approved
+  export APPROVERS='[{"user":{"login":"reviewer"},"state":"APPROVED","commit_id":"old999","submitted_at":"2026-08-18T10:00:00Z"}]'
+  PR_NUMBER=42 run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$status" -eq 0 ]
+  [ "$(output_value applied)" = "false" ]
+  refute grep -q 'terragrunt apply' "$STUB_LOG"
+  grep -q 'no independent approval given for abc123' "${WORK_DIR}/comment.md"
+}
+
+@test "dispatched leg: a push run of a merged, approved pull request applies" {
+  leg; parent_run push; approved; merged
+  APPLY_ON_MERGE=true run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$status" -eq 0 ]
+  [ "$(output_value applied)" = "true" ]
+  grep -q '/commits/abc123/pulls' "$STUB_LOG"
+  grep -q '/pulls/123/reviews' "$STUB_LOG"
+}
+
+@test "dispatched leg: force applies when the run was started by an operator, whoever the leg's own actor is" {
+  leg; parent_run workflow_dispatch
+  APPLY=force APPLY_OPERATORS=operator run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$status" -eq 0 ]
+  [ "$(output_value applied)" = "true" ]
+  grep -q "applied by hand by @operator through run 99" "$STUB_LOG"
+}
+
+@test "dispatched leg: force plans only when the run was started by somebody not in terragrunt-apply-operators" {
+  leg; parent_run workflow_dispatch 'triggering_actor={"login":"mallory"}'
+  APPLY=force APPLY_OPERATORS=operator GITHUB_ACTOR=operator run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$status" -eq 0 ]
+  [ "$(output_value applied)" = "false" ]
+  refute grep -q 'terragrunt apply' "$STUB_LOG"
+  [[ "$output" == *"started by @mallory, who is not in terragrunt-apply-operators"* ]]
+}
+
+@test "dispatched leg: a completed run authorises nothing" {
+  leg; parent_run pull_request_review 'status="completed"'; approved_this_commit
+  PR_NUMBER=42 run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$status" -eq 0 ]
+  [ "$(output_value applied)" = "false" ]
+  [[ "$output" == *"run 99 is completed, not in progress"* ]]
+  grep -q 'Not applied: run 99 is completed' "${WORK_DIR}/comment.md"
+}
+
+@test "dispatched leg: a run of another repository authorises nothing" {
+  leg; parent_run pull_request_review 'repository={"full_name":"Someone/else"}'; approved_this_commit
+  PR_NUMBER=42 run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$(output_value applied)" = "false" ]
+  [[ "$output" == *"not a run of this repository"* ]]
+}
+
+@test "dispatched leg: a run of another workflow authorises nothing" {
+  leg; parent_run pull_request_review 'path=".github/workflows/other.yml"'; approved_this_commit
+  PR_NUMBER=42 run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$(output_value applied)" = "false" ]
+  [[ "$output" == *"is a run of .github/workflows/other.yml, not of .github/workflows/terragrunt.yml"* ]]
+}
+
+@test "dispatched leg: a run of a copy of the workflow that differs from the default branch's authorises nothing" {
+  leg; parent_run pull_request_review; approved_this_commit
+  RUN_BLOB=edited PR_NUMBER=42 run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$(output_value applied)" = "false" ]
+  [[ "$output" == *"differs from main's"* ]]
+}
+
+@test "dispatched leg: a push run to a branch other than the default authorises nothing" {
+  leg; parent_run push 'head_branch="feature"'; approved; merged
+  APPLY_ON_MERGE=true run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$(output_value applied)" = "false" ]
+  [[ "$output" == *"push to feature, not to main"* ]]
+}
+
+@test "dispatched leg: a run started for another commit authorises nothing" {
+  leg; parent_run pull_request_review 'head_sha="def456"'; approved_this_commit
+  PR_NUMBER=42 run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$(output_value applied)" = "false" ]
+  [[ "$output" == *"started for def456"* ]]
+}
+
+@test "dispatched leg: a review run of another pull request authorises nothing" {
+  leg; parent_run pull_request_review 'pull_requests=[{"number":7}]'; approved_this_commit
+  PR_NUMBER=42 run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$(output_value applied)" = "false" ]
+  [[ "$output" == *"another pull request than #42"* ]]
+}
+
+@test "dispatched leg: a run that cannot be read plans only, and says so on the check" {
+  leg; parent_run pull_request_review; approved_this_commit
+  PARENT_RUN_EXIT=22 PR_NUMBER=42 run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$status" -eq 0 ]
+  [ "$(output_value applied)" = "false" ]
+  refute grep -q 'terragrunt apply' "$STUB_LOG"
+  grep -q 'the dispatching run did not authorise it' "$STUB_LOG"
+}
+
+@test "dispatched leg: no run id behaves as before, so a standing approval does not apply a dispatch" {
+  approved_this_commit
+  EVENT_NAME=workflow_dispatch PR_NUMBER=42 run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$status" -eq 0 ]
+  [ "$(output_value applied)" = "false" ]
+  refute grep -q '/actions/runs/' "$STUB_LOG"
+  refute grep -q 'terragrunt apply' "$STUB_LOG"
+}
+
+@test "dispatched leg: a run id on any other event is ignored, never read" {
+  approved
+  AUTHORISED_BY_RUN=99 AUTHORISING_WORKFLOW=terragrunt.yml PR_NUMBER=42 \
+    EVENT_NAME=pull_request_review REVIEW_STATE=approved run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$(output_value applied)" = "true" ]
+  refute grep -q '/actions/runs/' "$STUB_LOG"
 }

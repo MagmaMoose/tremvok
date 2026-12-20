@@ -82,3 +82,17 @@ STUBEOF
   run bash "${SCRIPTS}/approval-gate.sh"
   [ "$status" -ne 0 ]
 }
+
+@test "APPROVED_COMMIT counts only an approval given for that commit" {
+  reviews '[{"user":{"login":"old"},"state":"APPROVED","commit_id":"aaa111","submitted_at":"2026-08-18T10:00:00Z"},{"user":{"login":"current"},"state":"APPROVED","commit_id":"bbb222","submitted_at":"2026-08-18T11:00:00Z"}]'
+  APPROVED_COMMIT=bbb222 run bash "${SCRIPTS}/approval-gate.sh"
+  [ "$status" -eq 0 ]
+  [ "$output" = "current" ]
+}
+
+@test "without APPROVED_COMMIT the commit an approval was given for does not matter" {
+  reviews '[{"user":{"login":"old"},"state":"APPROVED","commit_id":"aaa111","submitted_at":"2026-08-18T10:00:00Z"}]'
+  run bash "${SCRIPTS}/approval-gate.sh"
+  [ "$status" -eq 0 ]
+  [ "$output" = "old" ]
+}
