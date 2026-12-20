@@ -43,6 +43,8 @@ inputs:
                              putting the previous ones back if any is refused.
         gitops-pr            Deploy a released image through kustomize overlays by pull
                              request: one per overlay, the next opened when one merges.
+        kubernetes-preview   Report a per-pull-request preview a Flux cluster builds: wait
+                             for it at the head SHA, then a GitHub deployment with its URL.
     required: true
 
   mode:
@@ -1163,6 +1165,36 @@ inputs:
     required: false
     default: ''
 
+  # ── target: kubernetes-preview ───────────────────────────────────────────
+  k8s-preview-label:
+    description: 'kubernetes-preview: the label that asks the cluster for a preview, the one its Flux Operator input provider filters on. A pull request without it has no preview and the run does nothing.'
+    required: false
+    default: 'nievah/preview'
+
+  k8s-preview-kustomization:
+    description: |
+      kubernetes-preview: the Flux Kustomization the cluster makes for a pull request's
+      preview, as `<namespace>/<name>`. `{repo}` stands for the repository's name (lower case)
+      and `{number}` for the pull request's. The run reads it with kubectl, so the runner
+      needs `get` on Kustomizations there. Default `previews/pv-{repo}-{number}`.
+    required: false
+    default: ''
+
+  k8s-preview-url:
+    description: 'kubernetes-preview: the preview''s URL, with the same `{repo}` and `{number}` placeholders, e.g. `https://pr-{number}.{repo}.preview.example.com`. It goes on the deployment status the end-to-end suite starts from. Required.'
+    required: false
+    default: ''
+
+  k8s-preview-timeout:
+    description: 'kubernetes-preview: seconds to wait for the Kustomization to be Ready at the head SHA before the run fails. At least 30.'
+    required: false
+    default: '900'
+
+  k8s-preview-interval:
+    description: 'kubernetes-preview: seconds between two reads of the Kustomization.'
+    required: false
+    default: '10'
+
   # ── Verification ─────────────────────────────────────────────────────────
   verify-url:
     description: 'Post-deploy: the URL that must answer. Empty skips verification. Catches the deploy that uploaded but did not bind, the one failure that otherwise looks green.'
@@ -1242,7 +1274,7 @@ inputs:
     default: 'tremvok'
 
   auth-token:
-    description: 'Token used for the pull-request comment and the check run. Needs `pull-requests: write` and, for the terragrunt target, `checks: write`. For gitops-pr it also opens the deploy PRs, so it needs `contents: write`, and it must be an App token: a pull request opened with GITHUB_TOKEN starts no workflow, so its required checks never report. Preview claims (`gitops-preview-labels`) need only `pull-requests: write`, and GITHUB_TOKEN will do.'
+    description: 'Token used for the pull-request comment and the check run. Needs `pull-requests: write` and, for the terragrunt target, `checks: write`. For gitops-pr it also opens the deploy PRs, so it needs `contents: write`, and it must be an App token: a pull request opened with GITHUB_TOKEN starts no workflow, so its required checks never report. Preview claims (`gitops-preview-labels`) need only `pull-requests: write`, and GITHUB_TOKEN will do. kubernetes-preview writes deployments, so it needs `deployments: write`, and it must be an App token for the same reason: a deployment status written with GITHUB_TOKEN starts no workflow, so the end-to-end suite never runs.'
     required: false
     default: ${{ github.token }}
 
@@ -1268,8 +1300,8 @@ outputs:
     description: 'The resolved environment name.'
     value: ${{ steps.resolve.outputs.environment }}
   url:
-    description: 'URL of what was deployed, when the target produces one. For gitops-pr, the deploy PR this run opened or refreshed.'
-    value: ${{ steps.deploy-s3.outputs.url || steps.deploy-cloudflare.outputs.url || steps.deploy-azure-functions.outputs.url || steps.deploy-azure-apim.outputs.url || steps.deploy-gitops.outputs.url || steps.deploy-suite.outputs.url }}
+    description: 'URL of what was deployed, when the target produces one. For gitops-pr, the deploy PR this run opened or refreshed. For kubernetes-preview, the preview once it is up.'
+    value: ${{ steps.deploy-s3.outputs.url || steps.deploy-cloudflare.outputs.url || steps.deploy-azure-functions.outputs.url || steps.deploy-azure-apim.outputs.url || steps.deploy-gitops.outputs.url || steps.deploy-suite.outputs.url || steps.deploy-k8s-preview.outputs.url }}
   deployed:
     description: 'true when something was actually deployed (false for a skip).'
     value: ${{ steps.outcome.outputs.deployed }}
@@ -1292,8 +1324,8 @@ outputs:
     description: 'github-pages: the toolchain actually used, uv or pip.'
     value: ${{ steps.pages-detect.outputs.toolchain }}
   version-id:
-    description: 'lambda-zip, cloudflare-workers, azure-functions-zip, azure-apim-policy, gitops-pr: the published version. A Lambda version number, a Worker Version ID, the package sha256, the sha256 of the policy set — Azure exposes no per-deploy content hash of its own — or the image tag a deploy PR moves to.'
-    value: ${{ steps.deploy-lambda.outputs.version-id || steps.deploy-cloudflare.outputs.version-id || steps.deploy-azure-functions.outputs.version-id || steps.deploy-azure-apim.outputs.version-id || steps.deploy-gitops.outputs.version-id }}
+    description: 'lambda-zip, cloudflare-workers, azure-functions-zip, azure-apim-policy, gitops-pr, kubernetes-preview: the published version. A Lambda version number, a Worker Version ID, the package sha256, the sha256 of the policy set — Azure exposes no per-deploy content hash of its own — the image tag a deploy PR moves to, or the head SHA a preview runs.'
+    value: ${{ steps.deploy-lambda.outputs.version-id || steps.deploy-cloudflare.outputs.version-id || steps.deploy-azure-functions.outputs.version-id || steps.deploy-azure-apim.outputs.version-id || steps.deploy-gitops.outputs.version-id || steps.deploy-k8s-preview.outputs.version-id }}
   stacks:
     description: 'terragrunt: how many stacks this run discovered.'
     value: ${{ steps.deploy-terragrunt.outputs.stacks }}
@@ -1315,6 +1347,9 @@ outputs:
   gitops-preview-result:
     description: 'gitops-pr: with gitops-preview-labels, what a pull request run did with its claim: `claimed` (it holds the label), `refused` (another pull request holds it, so the label came off), `released` (it held the label and let it go) or `ignored` (the event changed no claim of its own). Empty on any other run.'
     value: ${{ steps.preview-claim.outputs.result }}
+  k8s-preview-result:
+    description: 'kubernetes-preview: what the run did: `ready` (the preview runs the head and its deployment says so), `torn-down` (closed or unlabelled: its deployments are marked inactive), `ignored` (no preview label, or an event that changes nothing) or `planned` (dry run).'
+    value: ${{ steps.deploy-k8s-preview.outputs.result }}
 
 runs:
   using: 'composite'
@@ -1332,9 +1367,10 @@ runs:
         TG_PULL_REQUEST: ${{ inputs.terragrunt-pull-request }}
       run: bash "${GITHUB_ACTION_PATH}/scripts/validate-inputs.sh"
 
-    # Not for gitops-pr, which reads and writes the repository through the API alone.
+    # Not for gitops-pr, which reads and writes the repository through the API alone, nor for
+    # kubernetes-preview, which reads the cluster and writes GitHub's deployments.
     - name: Checkout
-      if: inputs.checkout == 'true' && inputs.target != 'gitops-pr'
+      if: inputs.checkout == 'true' && inputs.target != 'gitops-pr' && inputs.target != 'kubernetes-preview'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         # Terragrunt maps changed files to stacks, and a push event's "before" commit is
@@ -2062,6 +2098,24 @@ runs:
         DRY_RUN: ${{ inputs.dry-run }}
       run: bash "${GITHUB_ACTION_PATH}/scripts/gitops-preview-claim.sh"
 
+    # The cluster builds the preview (a Flux Operator ResourceSet per pull request); this waits
+    # for it at the head SHA and tells GitHub, whose deployment status starts the e2e suite.
+    - name: Deploy, Kubernetes preview
+      id: deploy-k8s-preview
+      if: steps.preflight.outputs.skip != 'true' && inputs.target == 'kubernetes-preview'
+      shell: bash
+      env:
+        MODE: ${{ steps.resolve.outputs.mode }}
+        DRY_RUN: ${{ inputs.dry-run }}
+        EVENT_PATH: ${{ github.event_path }}
+        AUTH_TOKEN: ${{ inputs.auth-token }}
+        LABEL: ${{ inputs.k8s-preview-label }}
+        KUSTOMIZATION: ${{ inputs.k8s-preview-kustomization }}
+        URL_TEMPLATE: ${{ inputs.k8s-preview-url }}
+        TIMEOUT: ${{ inputs.k8s-preview-timeout }}
+        INTERVAL: ${{ inputs.k8s-preview-interval }}
+      run: bash "${GITHUB_ACTION_PATH}/scripts/deploy-kubernetes-preview.sh"
+
     # ── Verify, then tell the humans ─────────────────────────────────────────
     - name: Verify it actually went live
       id: verify
@@ -2091,6 +2145,7 @@ runs:
         AZ_DEPLOYED: ${{ steps.deploy-azure-functions.outputs.deployed }}
         APIM_DEPLOYED: ${{ steps.deploy-azure-apim.outputs.deployed }}
         GITOPS_DEPLOYED: ${{ steps.deploy-gitops.outputs.deployed || steps.deploy-suite.outputs.deployed }}
+        K8S_PREVIEW_DEPLOYED: ${{ steps.deploy-k8s-preview.outputs.deployed }}
         ANSIBLE_DEPLOYED: ${{ steps.deploy-ansible.outputs.deployed }}
         JOB_STATUS: ${{ job.status }}
       run: bash "${GITHUB_ACTION_PATH}/scripts/collect-outcome.sh"
@@ -2100,15 +2155,15 @@ runs:
       # most need to be told, and a step without it is skipped the moment anything upstream
       # goes red. The terragrunt target keeps its own rolling comment, and so do gitops-pr's
       # preview claims, so both are excluded here rather than commented on twice.
-      if: always() && steps.preflight.outputs.skip != 'true' && github.event.pull_request.number && inputs.target != 'terragrunt' && inputs.gitops-preview-labels == '' && (inputs.pr-comment == 'true' || (inputs.pr-comment == 'auto' && steps.resolve.outputs.mode == 'preview'))
+      if: always() && steps.preflight.outputs.skip != 'true' && github.event.pull_request.number && inputs.target != 'terragrunt' && inputs.gitops-preview-labels == '' && steps.deploy-k8s-preview.outputs.result != 'ignored' && (inputs.pr-comment == 'true' || (inputs.pr-comment == 'auto' && steps.resolve.outputs.mode == 'preview'))
       shell: bash
       env:
         AUTH_TOKEN: ${{ inputs.auth-token }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
         COMMENT_KEY: ${{ inputs.target }}-${{ steps.resolve.outputs.environment }}
         STATUS: ${{ steps.outcome.outputs.status }}
-        URL: ${{ steps.deploy-s3.outputs.url || steps.deploy-cloudflare.outputs.url || steps.deploy-azure-functions.outputs.url || steps.deploy-azure-apim.outputs.url || steps.deploy-gitops.outputs.url || steps.deploy-suite.outputs.url }}
-        VERSION: ${{ steps.deploy-lambda.outputs.version-id || steps.deploy-cloudflare.outputs.version-id || steps.deploy-azure-functions.outputs.version-id || steps.deploy-azure-apim.outputs.version-id || steps.deploy-gitops.outputs.version-id }}
+        URL: ${{ steps.deploy-s3.outputs.url || steps.deploy-cloudflare.outputs.url || steps.deploy-azure-functions.outputs.url || steps.deploy-azure-apim.outputs.url || steps.deploy-gitops.outputs.url || steps.deploy-suite.outputs.url || steps.deploy-k8s-preview.outputs.url }}
+        VERSION: ${{ steps.deploy-lambda.outputs.version-id || steps.deploy-cloudflare.outputs.version-id || steps.deploy-azure-functions.outputs.version-id || steps.deploy-azure-apim.outputs.version-id || steps.deploy-gitops.outputs.version-id || steps.deploy-k8s-preview.outputs.version-id }}
         VERIFIED: ${{ steps.verify.outputs.verified }}
         MODE: ${{ steps.resolve.outputs.mode }}
         TARGET: ${{ inputs.target }}
@@ -2127,8 +2182,8 @@ runs:
         TARGET: ${{ inputs.target }}
         MODE: ${{ steps.resolve.outputs.mode }}
         ENVIRONMENT: ${{ steps.resolve.outputs.environment }}
-        URL: ${{ steps.deploy-s3.outputs.url || steps.deploy-cloudflare.outputs.url || steps.deploy-azure-functions.outputs.url || steps.deploy-azure-apim.outputs.url || steps.deploy-gitops.outputs.url || steps.deploy-suite.outputs.url }}
-        VERSION: ${{ steps.deploy-lambda.outputs.version-id || steps.deploy-cloudflare.outputs.version-id || steps.deploy-azure-functions.outputs.version-id || steps.deploy-azure-apim.outputs.version-id || steps.deploy-gitops.outputs.version-id }}
+        URL: ${{ steps.deploy-s3.outputs.url || steps.deploy-cloudflare.outputs.url || steps.deploy-azure-functions.outputs.url || steps.deploy-azure-apim.outputs.url || steps.deploy-gitops.outputs.url || steps.deploy-suite.outputs.url || steps.deploy-k8s-preview.outputs.url }}
+        VERSION: ${{ steps.deploy-lambda.outputs.version-id || steps.deploy-cloudflare.outputs.version-id || steps.deploy-azure-functions.outputs.version-id || steps.deploy-azure-apim.outputs.version-id || steps.deploy-gitops.outputs.version-id || steps.deploy-k8s-preview.outputs.version-id }}
         VERIFIED: ${{ steps.verify.outputs.verified }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: bash "${GITHUB_ACTION_PATH}/scripts/notify-webhook.sh"
@@ -2144,8 +2199,8 @@ runs:
         TARGET: ${{ inputs.target }}
         MODE: ${{ steps.resolve.outputs.mode }}
         ENVIRONMENT: ${{ steps.resolve.outputs.environment }}
-        URL: ${{ steps.deploy-s3.outputs.url || steps.deploy-cloudflare.outputs.url || steps.deploy-azure-functions.outputs.url || steps.deploy-azure-apim.outputs.url || steps.deploy-gitops.outputs.url || steps.deploy-suite.outputs.url }}
-        VERSION: ${{ steps.deploy-lambda.outputs.version-id || steps.deploy-cloudflare.outputs.version-id || steps.deploy-azure-functions.outputs.version-id || steps.deploy-azure-apim.outputs.version-id || steps.deploy-gitops.outputs.version-id }}
+        URL: ${{ steps.deploy-s3.outputs.url || steps.deploy-cloudflare.outputs.url || steps.deploy-azure-functions.outputs.url || steps.deploy-azure-apim.outputs.url || steps.deploy-gitops.outputs.url || steps.deploy-suite.outputs.url || steps.deploy-k8s-preview.outputs.url }}
+        VERSION: ${{ steps.deploy-lambda.outputs.version-id || steps.deploy-cloudflare.outputs.version-id || steps.deploy-azure-functions.outputs.version-id || steps.deploy-azure-apim.outputs.version-id || steps.deploy-gitops.outputs.version-id || steps.deploy-k8s-preview.outputs.version-id }}
         VERIFIED: ${{ steps.verify.outputs.verified }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: bash "${GITHUB_ACTION_PATH}/scripts/record-deployment.sh"
