@@ -144,6 +144,7 @@ userinfo replaced, rather than echoing the line. Empty (the default) probes noth
   one maintainer.
 - [Roll a change one node at a time](terragrunt-rolling.md).
 - [Plan a named pull request by hand](terragrunt-manual-runs.md).
+- [Apply per-environment legs from one job](terragrunt-dispatched-legs.md).
 
 ## If something goes wrong
 

@@ -68,6 +68,15 @@ PLAN_PIN="${PLAN_PIN:-}"
 # Comma-separated GitHub logins allowed to force an apply by hand. Unset means nobody can:
 # the manual path fails closed. The normal path is an independent approval and needs none.
 APPLY_OPERATORS="${APPLY_OPERATORS:-}"
+# A leg dispatched by a parent job takes its authorisation from that parent's run, read from the
+# API and never from inputs: anyone who can dispatch a workflow can set its inputs, so a review
+# state or a login passed as one is forgeable. The run id names the run; the workflow names
+# which caller may authorise at all. Empty (the default) is today's behaviour: a dispatch plans,
+# and only an operator's `force` applies. See "a dispatched leg" below.
+AUTHORISED_BY_RUN="${AUTHORISED_BY_RUN:-}"
+AUTHORISING_WORKFLOW="${AUTHORISING_WORKFLOW:-}"
+# From the event payload; read from the API when absent.
+DEFAULT_BRANCH="${DEFAULT_BRANCH:-}"
 # Per-stack environment. One `<glob> KEY=VALUE` per line, first match wins, so a specific
 # pattern goes above the catch-all exactly as it would in a `case`. Exists because a state
 # backend credential is per-account, not per-run: an estate whose prd state lives in a
@@ -705,6 +714,207 @@ if [[ -n "$pin_section" ]]; then
   tremvok::summary "$pin_section"
 fi
 
+# ── a dispatched leg: authorised by the run that dispatched it ───────────────────────────
+# A caller that splits one estate into per-environment legs, each in its own GitHub environment,
+# dispatches each leg's workflow from one parent job. The leg's own event is workflow_dispatch,
+# which authorises nothing, and its GITHUB_ACTOR is whoever the parent dispatched as. So the leg
+# reads the parent run itself and re-derives the authorisation from it, exactly as if it were
+# that run:
+#
+#   the run          this repository, the named caller workflow, still in progress, and that
+#                    workflow file as the default branch has it: a pull request cannot edit
+#                    the parent into dispatching legs it would not have
+#   pull_request_review   for the pull request this leg names and the commit it checked out,
+#                    with an independent approval given FOR that commit (approval-gate.sh with
+#                    APPROVED_COMMIT). The run object carries no review, and an approval that
+#                    names the commit is what makes an edited old review useless here
+#   push             of the commit this leg checked out, to the default branch, then the
+#                    existing merged-pull-request path against that commit
+#   force            started by a login in terragrunt-apply-operators
+#
+# Anything else, an API error and a missing field included, plans and reports why. Run only on
+# workflow_dispatch: every other event already carries its own authorisation.
+via_run=false
+via_run_ok=false
+via_run_started=""
+via_run_title=""
+via_run_reason=""
+via_run_event=""
+via_run_sha=""
+via_run_actor=""
+
+# The commit a dispatched leg actually checked out, read from disk. HEAD_SHA is no help here:
+# action.yml takes it from `pull_request.head.sha || github.sha`, and a dispatched leg has no
+# pull_request payload, so it is the tip of the branch the leg was dispatched on. The example
+# leg checks out refs/pull/N/merge for a pull request, a merge commit whose second parent is the
+# pull request's head, and that head is what a parent review run reports as its head_sha. Anything
+# unreadable keeps HEAD_SHA, which can only make a comparison fail, never pass.
+leg_checkout_sha() {
+  local sha
+  if [[ -n "$PR_NUMBER" ]] && sha="$(git rev-parse --verify --quiet 'HEAD^2^{commit}' 2>/dev/null)" && [[ -n "$sha" ]]; then
+    printf '%s' "$sha"
+  elif sha="$(git rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" && [[ -n "$sha" ]]; then
+    printf '%s' "$sha"
+  else
+    printf '%s' "$HEAD_SHA"
+  fi
+}
+if [[ "$EVENT_NAME" == "workflow_dispatch" && -n "$AUTHORISED_BY_RUN" ]]; then
+  # Also where the leg's own check run lands: on the commit it ran, not on the default branch.
+  HEAD_SHA="$(leg_checkout_sha)"
+fi
+
+github_get() { # path
+  curl --silent --show-error --fail --location --retry 2 --max-time 20 \
+    --header "authorization: Bearer ${AUTH_TOKEN:-${GITHUB_TOKEN:-}}" \
+    --header 'accept: application/vnd.github+json' \
+    --header 'x-github-api-version: 2022-11-28' \
+    "${GITHUB_API_URL:-https://api.github.com}$1"
+}
+
+# Returns non-zero with via_run_reason set. Called as an `if` condition, so errexit is off inside
+# it and every step checks its own result: a failure here must become a reason, never an exit.
+read_authorising_run() {
+  local id="$AUTHORISED_BY_RUN" wf="$AUTHORISING_WORKFLOW" run repo path status branch
+  local want_repo default blob_default blob_run
+  if [[ ! "$id" =~ ^[0-9]+$ ]]; then
+    via_run_reason="terragrunt-authorised-by-run must be a run id, digits only"
+    return 1
+  fi
+  if [[ -z "$wf" ]]; then
+    via_run_reason="terragrunt-authorised-by-run needs terragrunt-authorising-workflow to name the workflow allowed to authorise it"
+    return 1
+  fi
+  [[ "$wf" == */* ]] || wf=".github/workflows/${wf}"
+  if [[ ! "$wf" =~ ^[A-Za-z0-9._/-]+$ || "$wf" == *..* ]]; then
+    via_run_reason="terragrunt-authorising-workflow is not a workflow path"
+    return 1
+  fi
+  if ! run="$(github_get "/repos/${GITHUB_REPOSITORY}/actions/runs/${id}" 2>/dev/null)" \
+    || ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$run"; then
+    via_run_reason="run ${id} could not be read, so this leg cannot tell what authorised it"
+    return 1
+  fi
+  repo="$(jq -r '.repository.full_name // empty' <<<"$run" | tr '[:upper:]' '[:lower:]')"
+  path="$(jq -r '.path // empty' <<<"$run")"
+  path="${path%%@*}"
+  status="$(jq -r '.status // empty' <<<"$run")"
+  branch="$(jq -r '.head_branch // empty' <<<"$run")"
+  via_run_event="$(jq -r '.event // empty' <<<"$run")"
+  via_run_sha="$(jq -r '.head_sha // empty' <<<"$run")"
+  via_run_actor="$(jq -r '.triggering_actor.login // .actor.login // empty' <<<"$run")"
+  via_run_started="$(jq -r '.run_started_at // empty' <<<"$run")"
+  via_run_title="$(jq -r '.display_title // empty' <<<"$run")"
+  want_repo="$(printf '%s' "${GITHUB_REPOSITORY:-}" | tr '[:upper:]' '[:lower:]')"
+
+  if [[ -z "$repo" || "$repo" != "$want_repo" ]]; then
+    via_run_reason="run ${id} is not a run of this repository"
+    return 1
+  fi
+  if [[ -z "$path" || "$path" != "$wf" ]]; then
+    via_run_reason="run ${id} is a run of ${path:-an unnamed workflow}, not of ${wf}"
+    return 1
+  fi
+  if [[ "$status" != "in_progress" ]]; then
+    via_run_reason="run ${id} is ${status:-of unknown status}, not in progress"
+    return 1
+  fi
+  if [[ -z "$via_run_event" || -z "$via_run_sha" ]]; then
+    via_run_reason="run ${id} names no event or commit"
+    return 1
+  fi
+  default="$DEFAULT_BRANCH"
+  if [[ -z "$default" ]]; then
+    default="$(github_get "/repos/${GITHUB_REPOSITORY}" 2>/dev/null | jq -r '.default_branch // empty' 2>/dev/null)"
+  fi
+  if [[ -z "$default" ]]; then
+    via_run_reason="the default branch could not be read, so this leg cannot tell whether run ${id} ran its copy of ${wf}"
+    return 1
+  fi
+  # The same blob at the run's commit and on the default branch. A pull-request run takes the
+  # workflow from the pull request, so this is what stops one that edits the parent.
+  blob_default="$(github_get "/repos/${GITHUB_REPOSITORY}/contents/${wf}?ref=${default}" 2>/dev/null | jq -r '.sha // empty' 2>/dev/null)"
+  blob_run="$(github_get "/repos/${GITHUB_REPOSITORY}/contents/${wf}?ref=${via_run_sha}" 2>/dev/null | jq -r '.sha // empty' 2>/dev/null)"
+  if [[ -z "$blob_default" || -z "$blob_run" ]]; then
+    via_run_reason="${wf} could not be read at run ${id}'s commit and on ${default}, so this leg cannot tell whether the run used the default branch's copy"
+    return 1
+  fi
+  if [[ "$blob_default" != "$blob_run" ]]; then
+    via_run_reason="run ${id} ran a copy of ${wf} that differs from ${default}'s"
+    return 1
+  fi
+
+  # force is the operator's say-so, checked against via_run_actor in the decision below. It is
+  # still tied to what the operator started: a run id is not a secret, so without this a
+  # dispatcher who is not an operator could replay an operator's in-progress run against a
+  # commit of their own choosing and have it applied under the operator's name.
+  #   - the run is a manual dispatch, the only event that asks for force;
+  #   - it was started for the commit this leg checked out, or, for a pull request, whose head
+  #     a dispatch run cannot name, its title says that pull request (the example parent sets
+  #     `run-name` to carry it).
+  if [[ "$APPLY" == "force" ]]; then
+    if [[ "$via_run_event" != "workflow_dispatch" ]]; then
+      via_run_reason="run ${id} was started by a ${via_run_event} event, and terragrunt-apply: force is only authorised by a manual dispatch"
+      return 1
+    fi
+    if [[ -n "$PR_NUMBER" ]]; then
+      if [[ "$via_run_title" != *"pull request ${PR_NUMBER})" ]]; then
+        via_run_reason="run ${id} was not started for pull request #${PR_NUMBER} (its title is \"${via_run_title:-empty}\")"
+        return 1
+      fi
+    elif [[ "$via_run_sha" != "$HEAD_SHA" ]]; then
+      via_run_reason="run ${id} was started for ${via_run_sha:0:12}, and this leg checked out ${HEAD_SHA:0:12}"
+      return 1
+    fi
+    return 0
+  fi
+
+  case "$via_run_event" in
+    pull_request_review)
+      if [[ -z "$PR_NUMBER" ]]; then
+        via_run_reason="run ${id} was started by a review, and this leg names no pull request (terragrunt-pull-request)"
+        return 1
+      fi
+      if ! jq -e --argjson n "$PR_NUMBER" '[.pull_requests[]?.number] | index($n) != null' >/dev/null 2>&1 <<<"$run"; then
+        via_run_reason="run ${id} was started by a review of another pull request than #${PR_NUMBER}"
+        return 1
+      fi
+      # The run object does not say which review started it, so an approval already standing on
+      # this commit would otherwise be spent by anybody's later comment. Only an approval given
+      # since the run started counts (approval-gate.sh, APPROVED_SINCE).
+      if [[ -z "$via_run_started" ]]; then
+        via_run_reason="run ${id} names no start time, so this leg cannot tell whether an approval was given for it"
+        return 1
+      fi
+      ;;
+    push)
+      if [[ "$branch" != "$default" ]]; then
+        via_run_reason="run ${id} was started by a push to ${branch:-an unnamed branch}, not to ${default}"
+        return 1
+      fi
+      ;;
+    *)
+      via_run_reason="run ${id} was started by a ${via_run_event} event, which authorises no apply"
+      return 1
+      ;;
+  esac
+  if [[ "$via_run_sha" != "$HEAD_SHA" ]]; then
+    via_run_reason="run ${id} was started for ${via_run_sha:0:12}, and this leg checked out ${HEAD_SHA:0:12}"
+    return 1
+  fi
+  return 0
+}
+
+if [[ "$EVENT_NAME" == "workflow_dispatch" && -n "$AUTHORISED_BY_RUN" ]]; then
+  via_run=true
+  if read_authorising_run; then
+    via_run_ok=true
+    tremvok::log "authorised by run ${AUTHORISED_BY_RUN}: ${via_run_event} of ${via_run_sha:0:12} by @${via_run_actor:-unknown}"
+  else
+    tremvok::warn "not authorised by run ${AUTHORISED_BY_RUN}: ${via_run_reason}. This leg plans only."
+  fi
+fi
+
 # ── which pull request authorises this run ───────────────────────────────────────────────
 # A pull_request or pull_request_review carries the number in its event. A push does not, and
 # the approval that authorises the apply belongs to the pull request the commit was merged
@@ -727,7 +937,14 @@ merge_lookup_unreadable=false
 # Set instead of failing inline. See the report chain and the bottom of this file.
 merge_lookup_failed=false
 lookup_sha="${GITHUB_SHA:-$HEAD_SHA}"
-if [[ -z "$PR_NUMBER" && "$EVENT_NAME" == "push" ]] && tremvok::is_true "$APPLY_ON_MERGE"; then
+# A leg authorised by a push run asks the same question about the commit that run pushed, which
+# read_authorising_run has already matched to the commit this leg checked out.
+merge_event="$EVENT_NAME"
+if [[ "$via_run_ok" == true && "$via_run_event" == "push" ]]; then
+  merge_event=push
+  lookup_sha="$via_run_sha"
+fi
+if [[ -z "$PR_NUMBER" && "$merge_event" == "push" ]] && tremvok::is_true "$APPLY_ON_MERGE"; then
   merge_gate=true
   merged_pr_status=0
   # `|| merged_pr_status=$?` rather than a bare assignment: under `set -e` the assignment's
@@ -809,6 +1026,9 @@ if [[ "$EVENT_NAME" == "pull_request_review" ]]; then
   if review_spends_approval; then
     apply_authorised=true
   fi
+elif [[ "$via_run_ok" == true && "$via_run_event" == "pull_request_review" ]]; then
+  # The parent's review, re-read below: only an approval given for this commit counts.
+  apply_authorised=true
 elif [[ -n "$merged_pr" ]]; then
   apply_authorised=true
 fi
@@ -816,12 +1036,20 @@ fi
 # ── decide whether this run may apply ────────────────────────────────────────────────────
 approver_list=""
 approval_readable=true
+# Empty except on a leg authorised by a review run, where an approval counts only if it was
+# given for the commit the run was started for.
+approved_commit=""
+approved_since=""
+if [[ "$via_run_ok" == true && "$via_run_event" == "pull_request_review" ]]; then
+  approved_commit="$via_run_sha"
+  approved_since="$via_run_started"
+fi
 if [[ -n "$gate_pr" ]]; then
   # Captured to a variable first: `if ! x="$(cmd)"` keeps the command's exit status, which is
   # the whole point here. An unreadable review list must never look like "nobody approved" —
   # but it must not fail a run that was only ever going to plan either, so it is recorded and
   # enforced at the apply decision below.
-  if approvers_raw="$(PR_NUMBER="$gate_pr" "${here}/approval-gate.sh" 2>/dev/null)"; then
+  if approvers_raw="$(PR_NUMBER="$gate_pr" APPROVED_COMMIT="$approved_commit" APPROVED_SINCE="$approved_since" "${here}/approval-gate.sh" 2>/dev/null)"; then
     while IFS= read -r who; do
       [[ -n "$who" ]] && approver_list="${approver_list}@${who} "
     done <<<"$approvers_raw"
@@ -841,6 +1069,8 @@ standing_approval=false
 # action_required check already blocks the merge, so a red job on every API blip buys nothing;
 # on a push nothing blocks, so refusing has to be loud or it is silence.
 apply_refused=false
+# A dispatched leg named a run, and that run did not authorise this apply. Plans and reports.
+run_rejected=false
 case "$APPLY" in
   never)
     apply_reason="apply is disabled for this run"
@@ -850,20 +1080,43 @@ case "$APPLY" in
     # approve a pull request can already merge it, which is why the approval path grants no new
     # power; forcing one does, so it is restricted to a named list and fails closed when that
     # list is empty rather than defaulting to "whoever pressed the button".
-    actor_lc="$(printf '%s' "${GITHUB_ACTOR:-}" | tr '[:upper:]' '[:lower:]')"
     operators_lc="$(printf '%s' "$APPLY_OPERATORS" | tr ',' '\n' | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+    is_operator() { # login
+      local who
+      who="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+      [[ -n "$who" ]] && printf '%s\n' "$operators_lc" | grep -Fxq -- "$who"
+    }
     if [[ -z "${APPLY_OPERATORS//[[:space:]]/}" ]]; then
       tremvok::fail "terragrunt-apply: force needs terragrunt-apply-operators to list who may do it. Empty means nobody, so this run refuses rather than applying on the strength of a flag."
-    elif ! printf '%s\n' "$operators_lc" | grep -Fxq "$actor_lc"; then
+    elif [[ "$via_run" == true ]]; then
+      # A dispatched leg's own actor is whoever the parent dispatched as, so the login that
+      # counts is the one that started the parent run, read from the API.
+      if [[ "$via_run_ok" != true ]]; then
+        run_rejected=true
+        apply_reason="$via_run_reason"
+      elif ! is_operator "$via_run_actor"; then
+        run_rejected=true
+        apply_reason="run ${AUTHORISED_BY_RUN} was started by @${via_run_actor:-unknown}, who is not in terragrunt-apply-operators"
+      else
+        may_apply=true
+        apply_reason="applied by hand by @${via_run_actor} through run ${AUTHORISED_BY_RUN}"
+      fi
+    elif ! is_operator "${GITHUB_ACTOR:-}"; then
       tremvok::fail "${GITHUB_ACTOR:-this actor} is not in terragrunt-apply-operators, so cannot force an apply."
+    else
+      may_apply=true
+      apply_reason="applied by hand by @${GITHUB_ACTOR:-unknown}"
     fi
-    may_apply=true
-    apply_reason="applied by hand by @${GITHUB_ACTOR:-unknown}"
     ;;
   auto|*)
-    # First: only the merge applies here, so an approval event on the pull request must not, and
+    # A leg whose named run was not accepted. First, because whatever else this run can read
+    # (a standing approval, a merged pull request) is not what it was asked to apply on.
+    if [[ "$via_run" == true && "$via_run_ok" != true ]]; then
+      run_rejected=true
+      apply_reason="$via_run_reason"
+    # Next: only the merge applies here, so an approval event on the pull request must not, and
     # telling somebody to dismiss a review and re-approve would send them the wrong way.
-    if [[ "$MERGE_IS_APPROVAL" == true && -n "$merged_pr" ]]; then
+    elif [[ "$MERGE_IS_APPROVAL" == true && -n "$merged_pr" ]]; then
       may_apply=true
       apply_reason="merged as #${merged_pr}"
     elif [[ "$MERGE_IS_APPROVAL" == true && -n "$PR_NUMBER" ]]; then
@@ -891,6 +1144,9 @@ case "$APPLY" in
       if [[ -n "$merged_pr" ]] && (( plan_changes > 0 )); then
         apply_refused=true
       fi
+    elif [[ "$via_run_ok" == true && "$via_run_event" == "pull_request_review" ]]; then
+      run_rejected=true
+      apply_reason="#${gate_pr} has no independent approval given for ${via_run_sha:0:12}, the commit run ${AUTHORISED_BY_RUN} was started for"
     elif [[ -n "$merged_pr" ]]; then
       apply_reason="#${merged_pr} was merged without an independent approval"
     elif [[ -n "$PR_NUMBER" ]]; then
@@ -974,6 +1230,9 @@ if [[ -n "$gate_pr" ]]; then
   elif [[ "$apply_held" == true ]]; then
     # shellcheck disable=SC2016  # Markdown backticks in printf format; not shell expressions
     gate_section=$(printf '### Apply\n\n⛔ **Held: %s.**\n\nNothing was applied. Read the plan, then apply it by hand with `terragrunt-apply: force`.\n' "$apply_reason")
+  elif [[ "$run_rejected" == true ]]; then
+    # shellcheck disable=SC2016  # Markdown backticks in printf format; not shell expressions
+    gate_section=$(printf '### Apply\n\n🔒 **Not applied: %s.**\n\nThis leg takes its authorisation from the run that dispatched it (`terragrunt-authorised-by-run`), read from the API, and that run did not authorise an apply.\n' "$apply_reason")
   elif [[ "$standing_approval" == true ]]; then
     # Deliberately not the "waiting for an approval" wording below: an approval is standing,
     # and saying it is not would send the reviewer to look for a review they already left.
@@ -1161,6 +1420,13 @@ elif [[ "$apply_held" == true ]]; then
   conclusion="failure"
   title="Apply held: a plan destroys"
   summary="$(capitalize "$apply_reason"). Nothing was applied. Read the plan, then apply it by hand with terragrunt-apply: force."
+elif [[ "$run_rejected" == true ]]; then
+  # Blocking where it lands on a pull request's head, as the arms below are; on a commit already
+  # on the branch there is no merge to block.
+  conclusion="neutral"
+  if [[ -n "$PR_NUMBER" ]]; then conclusion="action_required"; fi
+  title="Not applied: the dispatching run did not authorise it"
+  summary="${plan_changes} stack(s) have pending changes and none were applied — ${apply_reason}. This leg takes its authorisation from the run named by terragrunt-authorised-by-run."
 elif [[ "$standing_approval" == true ]]; then
   # Blocking, like the arm below and for the same reason: the pending changes are not applied
   # and the merge must wait for them. Only the title and the summary differ, because this

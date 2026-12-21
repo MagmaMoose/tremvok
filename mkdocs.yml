@@ -35,6 +35,7 @@ nav:
       - Apply Terragrunt on merge: guides/terragrunt-apply-on-merge.md
       - Roll a change one node at a time: guides/terragrunt-rolling.md
       - Plan a named pull request: guides/terragrunt-manual-runs.md
+      - Apply per-environment legs from one job: guides/terragrunt-dispatched-legs.md
       - Run an Ansible playbook: guides/ansible.md
       - Promote through GitOps overlays: guides/gitops-pr.md
       - Share preview environments: guides/preview-claims.md

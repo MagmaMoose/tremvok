@@ -432,6 +432,31 @@ inputs:
     required: false
     default: ''
 
+  terragrunt-authorised-by-run:
+    description: |
+      terragrunt: on a `workflow_dispatch` run, the id of the run that dispatched this one
+      (`github.run_id` in the parent). The leg reads that run from the API and applies only when
+      it is a run of `terragrunt-authorising-workflow` in this repository, still in progress, on
+      the default branch's copy of that workflow, and either an approving review of
+      `terragrunt-pull-request` for the commit this run checked out and submitted no more than a
+      minute before that run started, a push of that commit to the
+      default branch whose merged pull request carries an independent approval (with
+      `terragrunt-apply-on-merge` on), or, under `terragrunt-apply: force`, started by a login in
+      `terragrunt-apply-operators`. Anything else, an unreadable run included, plans and reports
+      why. Needs `actions: read`, `contents: read` and `pull-requests: read`. Ignored on every
+      other event. Empty (default): a dispatch plans, and only an operator's `force` applies.
+    required: false
+    default: ''
+
+  terragrunt-authorising-workflow:
+    description: |
+      terragrunt: the workflow allowed to authorise this run through
+      `terragrunt-authorised-by-run`, as a path (`.github/workflows/terragrunt.yml`) or a file
+      name under `.github/workflows/`. Required with that input; a run of any other workflow
+      authorises nothing.
+    required: false
+    default: ''
+
   terragrunt-hold-destroys:
     description: |
       terragrunt: `true` refuses to apply when any stack's saved plan destroys, replaces or
@@ -1900,6 +1925,9 @@ runs:
         APPLY: ${{ inputs.terragrunt-apply }}
         APPLY_ON_MERGE: ${{ inputs.terragrunt-apply-on-merge }}
         APPLY_OPERATORS: ${{ inputs.terragrunt-apply-operators }}
+        AUTHORISED_BY_RUN: ${{ inputs.terragrunt-authorised-by-run }}
+        AUTHORISING_WORKFLOW: ${{ inputs.terragrunt-authorising-workflow }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         HOLD_DESTROYS: ${{ inputs.terragrunt-hold-destroys }}
         PLAN_PIN: ${{ inputs.terragrunt-plan-pin }}
         STACK_ENV: ${{ inputs.terragrunt-stack-env }}

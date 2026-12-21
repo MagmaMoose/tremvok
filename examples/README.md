@@ -11,6 +11,7 @@ reaches you through `@v2` rather than through nine copy-paste edits.
 | [`deploy-s3-cloudfront.yml`](deploy-s3-cloudfront.yml) | `s3-cloudfront` | a built static site on S3 + CloudFront |
 | [`deploy-lambda.yml`](deploy-lambda.yml) | `lambda-zip` | a Lambda package |
 | [`terragrunt.yml`](terragrunt.yml) | `terragrunt` | Terraform/Terragrunt stacks, the Atlantis replacement |
+| [`terragrunt-legs.yml`](terragrunt-legs.yml) + [`terragrunt-leg.yml`](terragrunt-leg.yml) | `terragrunt` | one job that plans per-environment legs in parallel and applies them in promotion order |
 | [`ansible.yml`](ansible.yml) | `ansible` | a fleet configured over SSH |
 | [`cloudflare-workers.yml`](cloudflare-workers.yml) | `cloudflare-workers` | a Worker and its static assets, published with Wrangler |
 | [`azure-functions.yml`](azure-functions.yml) | `azure-functions-zip` | a .NET function on an Azure Function App |

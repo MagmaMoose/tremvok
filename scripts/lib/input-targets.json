@@ -359,6 +359,18 @@
       ],
       "default": ""
     },
+    "terragrunt-authorised-by-run": {
+      "targets": [
+        "terragrunt"
+      ],
+      "default": ""
+    },
+    "terragrunt-authorising-workflow": {
+      "targets": [
+        "terragrunt"
+      ],
+      "default": ""
+    },
     "terragrunt-hold-destroys": {
       "targets": [
         "terragrunt"
