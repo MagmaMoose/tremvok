@@ -736,10 +736,33 @@ fi
 # workflow_dispatch: every other event already carries its own authorisation.
 via_run=false
 via_run_ok=false
+via_run_started=""
+via_run_title=""
 via_run_reason=""
 via_run_event=""
 via_run_sha=""
 via_run_actor=""
+
+# The commit a dispatched leg actually checked out, read from disk. HEAD_SHA is no help here:
+# action.yml takes it from `pull_request.head.sha || github.sha`, and a dispatched leg has no
+# pull_request payload, so it is the tip of the branch the leg was dispatched on. The example
+# leg checks out refs/pull/N/merge for a pull request, a merge commit whose second parent is the
+# pull request's head, and that head is what a parent review run reports as its head_sha. Anything
+# unreadable keeps HEAD_SHA, which can only make a comparison fail, never pass.
+leg_checkout_sha() {
+  local sha
+  if [[ -n "$PR_NUMBER" ]] && sha="$(git rev-parse --verify --quiet 'HEAD^2^{commit}' 2>/dev/null)" && [[ -n "$sha" ]]; then
+    printf '%s' "$sha"
+  elif sha="$(git rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" && [[ -n "$sha" ]]; then
+    printf '%s' "$sha"
+  else
+    printf '%s' "$HEAD_SHA"
+  fi
+}
+if [[ "$EVENT_NAME" == "workflow_dispatch" && -n "$AUTHORISED_BY_RUN" ]]; then
+  # Also where the leg's own check run lands: on the commit it ran, not on the default branch.
+  HEAD_SHA="$(leg_checkout_sha)"
+fi
 
 github_get() { # path
   curl --silent --show-error --fail --location --retry 2 --max-time 20 \
@@ -780,6 +803,8 @@ read_authorising_run() {
   via_run_event="$(jq -r '.event // empty' <<<"$run")"
   via_run_sha="$(jq -r '.head_sha // empty' <<<"$run")"
   via_run_actor="$(jq -r '.triggering_actor.login // .actor.login // empty' <<<"$run")"
+  via_run_started="$(jq -r '.run_started_at // empty' <<<"$run")"
+  via_run_title="$(jq -r '.display_title // empty' <<<"$run")"
   want_repo="$(printf '%s' "${GITHUB_REPOSITORY:-}" | tr '[:upper:]' '[:lower:]')"
 
   if [[ -z "$repo" || "$repo" != "$want_repo" ]]; then
@@ -819,8 +844,30 @@ read_authorising_run() {
     return 1
   fi
 
-  # force is the operator's say-so, checked against via_run_actor in the decision below.
-  [[ "$APPLY" == "force" ]] && return 0
+  # force is the operator's say-so, checked against via_run_actor in the decision below. It is
+  # still tied to what the operator started: a run id is not a secret, so without this a
+  # dispatcher who is not an operator could replay an operator's in-progress run against a
+  # commit of their own choosing and have it applied under the operator's name.
+  #   - the run is a manual dispatch, the only event that asks for force;
+  #   - it was started for the commit this leg checked out, or, for a pull request, whose head
+  #     a dispatch run cannot name, its title says that pull request (the example parent sets
+  #     `run-name` to carry it).
+  if [[ "$APPLY" == "force" ]]; then
+    if [[ "$via_run_event" != "workflow_dispatch" ]]; then
+      via_run_reason="run ${id} was started by a ${via_run_event} event, and terragrunt-apply: force is only authorised by a manual dispatch"
+      return 1
+    fi
+    if [[ -n "$PR_NUMBER" ]]; then
+      if [[ "$via_run_title" != *"pull request ${PR_NUMBER})" ]]; then
+        via_run_reason="run ${id} was not started for pull request #${PR_NUMBER} (its title is \"${via_run_title:-empty}\")"
+        return 1
+      fi
+    elif [[ "$via_run_sha" != "$HEAD_SHA" ]]; then
+      via_run_reason="run ${id} was started for ${via_run_sha:0:12}, and this leg checked out ${HEAD_SHA:0:12}"
+      return 1
+    fi
+    return 0
+  fi
 
   case "$via_run_event" in
     pull_request_review)
@@ -830,6 +877,13 @@ read_authorising_run() {
       fi
       if ! jq -e --argjson n "$PR_NUMBER" '[.pull_requests[]?.number] | index($n) != null' >/dev/null 2>&1 <<<"$run"; then
         via_run_reason="run ${id} was started by a review of another pull request than #${PR_NUMBER}"
+        return 1
+      fi
+      # The run object does not say which review started it, so an approval already standing on
+      # this commit would otherwise be spent by anybody's later comment. Only an approval given
+      # since the run started counts (approval-gate.sh, APPROVED_SINCE).
+      if [[ -z "$via_run_started" ]]; then
+        via_run_reason="run ${id} names no start time, so this leg cannot tell whether an approval was given for it"
         return 1
       fi
       ;;
@@ -985,15 +1039,17 @@ approval_readable=true
 # Empty except on a leg authorised by a review run, where an approval counts only if it was
 # given for the commit the run was started for.
 approved_commit=""
+approved_since=""
 if [[ "$via_run_ok" == true && "$via_run_event" == "pull_request_review" ]]; then
   approved_commit="$via_run_sha"
+  approved_since="$via_run_started"
 fi
 if [[ -n "$gate_pr" ]]; then
   # Captured to a variable first: `if ! x="$(cmd)"` keeps the command's exit status, which is
   # the whole point here. An unreadable review list must never look like "nobody approved" —
   # but it must not fail a run that was only ever going to plan either, so it is recorded and
   # enforced at the apply decision below.
-  if approvers_raw="$(PR_NUMBER="$gate_pr" APPROVED_COMMIT="$approved_commit" "${here}/approval-gate.sh" 2>/dev/null)"; then
+  if approvers_raw="$(PR_NUMBER="$gate_pr" APPROVED_COMMIT="$approved_commit" APPROVED_SINCE="$approved_since" "${here}/approval-gate.sh" 2>/dev/null)"; then
     while IFS= read -r who; do
       [[ -n "$who" ]] && approver_list="${approver_list}@${who} "
     done <<<"$approvers_raw"

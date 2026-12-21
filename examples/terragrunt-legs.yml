@@ -22,6 +22,10 @@ on:
         type: string
         default: ''
 
+# The legs read this title to tie a manual apply to the pull request it was started for, so it
+# names the event and, for a dispatch, the pull request. Keep the closing "pull request N)".
+run-name: Terragrunt legs (${{ github.event_name }}${{ inputs.pull_request && format(', pull request {0}', inputs.pull_request) || '' }})
+
 permissions:
   contents: read
   actions: write
@@ -87,9 +91,12 @@ jobs:
             echo "$id"
           }
           applied() { # leg — the leg's own check says whether it applied (or had nothing to)
+            # The leg posts its check on the commit it checked out: the pull request head for a
+            # review run, the default branch tip otherwise. Newest check of that name wins.
             gh api "repos/${GITHUB_REPOSITORY}/commits/${SHA}/check-runs" \
               -f check_name="Terragrunt apply ($1)" -X GET \
-              --jq '.check_runs[0].conclusion' | grep -qx success
+              --jq "[.check_runs[] | select(.name == \"Terragrunt apply ($1)\")] | sort_by(.started_at) | last | .conclusion" \
+              | grep -qx success
           }
 
           # Plans in parallel. Each leg posts its own check and sticky comment.

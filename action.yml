@@ -437,7 +437,7 @@ inputs:
       terragrunt: on a `workflow_dispatch` run, the id of the run that dispatched this one
       (`github.run_id` in the parent). The leg reads that run from the API and applies only when
       it is a run of `terragrunt-authorising-workflow` in this repository, still in progress, on
-      the default branch's copy of that workflow, and either a submitted approving review of
+      the default branch's copy of that workflow, and either an approving review, given after that run started, of
       `terragrunt-pull-request` for the commit this run checked out, a push of that commit to the
       default branch whose merged pull request carries an independent approval (with
       `terragrunt-apply-on-merge` on), or, under `terragrunt-apply: force`, started by a login in

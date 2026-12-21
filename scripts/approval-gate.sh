@@ -25,6 +25,10 @@ PR_NUMBER="${PR_NUMBER:-${1:-}}"
 # THIS commit. A dispatched Terragrunt leg sets it: it reads the review its parent run was
 # started by from the API, and the run object names the commit but not the review.
 APPROVED_COMMIT="${APPROVED_COMMIT:-}"
+# Optional, an ISO 8601 UTC time. Set, an approval counts only when it was submitted no more than
+# a minute before it: the run a dispatched leg is authorised by names when it started, and an
+# approval older than that was not what started it.
+APPROVED_SINCE="${APPROVED_SINCE:-}"
 
 tremvok::require GITHUB_REPOSITORY
 tremvok::require AUTH_TOKEN "a token with pull-requests: read"
@@ -53,12 +57,14 @@ while (( page <= 10 )); do
   page=$(( page + 1 ))
 done
 
-jq -r --arg author "$author" --arg commit "$APPROVED_COMMIT" '
+jq -r --arg author "$author" --arg commit "$APPROVED_COMMIT" --arg since "$APPROVED_SINCE" '
   [ .[]
     | select(.user.login != $author)
     | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED") ]
   | sort_by([.user.login, .submitted_at])
   | group_by(.user.login)
-  | map(.[-1] | select(.state == "APPROVED") | select($commit == "" or .commit_id == $commit) | .user.login)
+  | map(.[-1] | select(.state == "APPROVED") | select($commit == "" or .commit_id == $commit)
+      | select($since == "" or ((.submitted_at | fromdateiso8601) >= (($since | fromdateiso8601) - 60)))
+      | .user.login)
   | unique | .[]
 ' <<<"$reviews"

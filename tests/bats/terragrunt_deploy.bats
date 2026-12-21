@@ -1538,6 +1538,7 @@ parent_run() {
     repository: {full_name: "MagmaMoose/infra"},
     path: ".github/workflows/terragrunt.yml",
     status: "in_progress", event: $e, head_branch: $b, head_sha: "abc123",
+    run_started_at: "2026-08-18T10:00:10Z", display_title: "Terragrunt legs",
     pull_requests: [{number: 42}],
     actor: {login: "bot"}, triggering_actor: {login: "operator"}
   }')"
@@ -1601,6 +1602,83 @@ approved_this_commit() {
   [ "$(output_value applied)" = "false" ]
   refute grep -q 'terragrunt apply' "$STUB_LOG"
   [[ "$output" == *"started by @mallory, who is not in terragrunt-apply-operators"* ]]
+}
+
+@test "dispatched leg: force replayed against another commit plans only, so an operator's run id is not a licence" {
+  leg; parent_run workflow_dispatch 'head_sha="def456"'
+  APPLY=force APPLY_OPERATORS=operator run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$status" -eq 0 ]
+  [ "$(output_value applied)" = "false" ]
+  refute grep -q 'terragrunt apply' "$STUB_LOG"
+  [[ "$output" == *"started for def456, and this leg checked out abc123"* ]]
+}
+
+@test "dispatched leg: force for a pull request applies only when the run's title names that pull request" {
+  leg; parent_run workflow_dispatch 'display_title="Terragrunt legs (workflow_dispatch, pull request 7)"'
+  PR_NUMBER=42 APPLY=force APPLY_OPERATORS=operator run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$(output_value applied)" = "false" ]
+  [[ "$output" == *"was not started for pull request #42"* ]]
+  parent_run workflow_dispatch 'display_title="Terragrunt legs (workflow_dispatch, pull request 42)"'
+  PR_NUMBER=42 APPLY=force APPLY_OPERATORS=operator run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$(output_value applied)" = "true" ]
+}
+
+@test "dispatched leg: force is authorised only by a manual dispatch, not by a review or push run" {
+  leg; parent_run pull_request_review
+  PR_NUMBER=42 APPLY=force APPLY_OPERATORS=operator run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$(output_value applied)" = "false" ]
+  [[ "$output" == *"only authorised by a manual dispatch"* ]]
+}
+
+@test "dispatched leg: an approval given before the run started is not spent by that run" {
+  leg; parent_run pull_request_review
+  export APPROVERS='[{"user":{"login":"reviewer"},"state":"APPROVED","commit_id":"abc123","submitted_at":"2026-08-17T10:00:00Z"}]'
+  PR_NUMBER=42 run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$(output_value applied)" = "false" ]
+  refute grep -q 'terragrunt apply' "$STUB_LOG"
+}
+
+@test "dispatched leg: a review run that names no start time authorises nothing" {
+  leg; parent_run pull_request_review 'run_started_at=null'; approved_this_commit
+  PR_NUMBER=42 run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$(output_value applied)" = "false" ]
+  [[ "$output" == *"names no start time"* ]]
+}
+
+@test "dispatched leg: the commit compared is the one on disk, the pull request head under a merge checkout, not HEAD_SHA" {
+  leg; parent_run pull_request_review; approved_this_commit
+  git init -q . && git config user.email t@example.com && git config user.name t
+  git add -A && git commit -qm base
+  git checkout -qb pr && echo x >pr.txt && git add pr.txt && git commit -qm pr
+  head_sha="$(git rev-parse HEAD)"
+  git checkout -q - && echo y >main.txt && git add main.txt && git commit -qm main
+  main_sha="$(git rev-parse HEAD)"
+  git merge -q --no-ff --no-edit pr
+  parent_run pull_request_review "head_sha=\"${head_sha}\""
+  export APPROVERS="[{\"user\":{\"login\":\"reviewer\"},\"state\":\"APPROVED\",\"commit_id\":\"${head_sha}\",\"submitted_at\":\"2026-08-18T10:00:00Z\"}]"
+  HEAD_SHA="$main_sha" PR_NUMBER=42 run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$status" -eq 0 ]
+  [ "$(output_value applied)" = "true" ]
+  grep -q "$head_sha" "$STUB_LOG"
+}
+
+@test "dispatched leg: a run id that is not digits, or a workflow that is not a path, authorises nothing" {
+  leg; parent_run pull_request_review; approved_this_commit
+  AUTHORISED_BY_RUN='99/../x' PR_NUMBER=42 run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$(output_value applied)" = "false" ]
+  [[ "$output" == *"must be a run id, digits only"* ]]
+  AUTHORISING_WORKFLOW='../x.yml' PR_NUMBER=42 run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$(output_value applied)" = "false" ]
+  [[ "$output" == *"is not a workflow path"* ]]
+  AUTHORISING_WORKFLOW='' PR_NUMBER=42 run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [[ "$output" == *"needs terragrunt-authorising-workflow"* ]]
+}
+
+@test "dispatched leg: a push run for another commit authorises nothing" {
+  leg; parent_run push 'head_sha="def456"'; approved; merged
+  APPLY_ON_MERGE=true run bash "${SCRIPTS}/deploy-terragrunt.sh"
+  [ "$(output_value applied)" = "false" ]
+  [[ "$output" == *"started for def456"* ]]
 }
 
 @test "dispatched leg: a completed run authorises nothing" {
