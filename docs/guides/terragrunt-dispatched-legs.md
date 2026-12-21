@@ -36,8 +36,8 @@ anyone who can dispatch a workflow can set its inputs. It applies only when all 
 - and one of these is true:
   - **`pull_request_review`**: the run is for the pull request named by
     `terragrunt-pull-request` and for the commit the leg checked out, and that pull request
-    has an independent approval given for that commit after the run started, so a standing
-    approval is not spent by somebody else's comment;
+    has an independent approval given for that commit no more than a minute before the run
+    started, so a standing approval is not spent by somebody else's comment;
   - **`push`**: the push went to the default branch, its commit is the one the leg checked
     out, and `terragrunt-apply-on-merge` finds the merged pull request and its approval, the
     same as a push run;
