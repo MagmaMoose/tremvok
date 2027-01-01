@@ -1,7 +1,7 @@
 # Plan and apply Terragrunt from pull requests
 
 <!-- sources: action.yml, scripts/deploy-terragrunt.sh, scripts/approval-gate.sh,
-     scripts/terragrunt-changed-files.sh, scripts/preflight-urls.sh -->
+     scripts/terragrunt-changed-files.sh, scripts/terragrunt-run.sh, scripts/preflight-urls.sh -->
 
 Plan every Terragrunt stack a pull request touches, post the plan on the pull request, and apply
 it when someone other than the author approves. At the end you have a required check that keeps
@@ -73,6 +73,23 @@ Keep not cancelling an apply. Only a plan can go without the lock.
 If a lock is already stranded, the failing job's log names it (`ID`, `Path`, `Who`, `Created`).
 Check that nothing is running, then release it from that stack's backend with
 `tofu force-unlock <ID>`. The ID is also the blob lease ID on `azurerm`.
+
+## What the plan comment masks
+
+The plan comment and the run log pass through a redaction step before anything is shown. It is
+pattern-based, so it covers the shapes below and nothing else:
+
+- A value after a name containing `password`, `secret`, `token`, `api_key`, `access_key`,
+  `private_key` or `client_secret`, written `name = "value"`, as a quoted map key
+  (`"api_token" = "value"`), or after `:` in JSON or YAML. The value becomes `"***"` or `***`.
+  On an update, the new value after `->` is masked too.
+- A PEM private key of any kind, which becomes `[REDACTED PRIVATE KEY]`.
+- An OCI API key or customer secret key OCID, which keeps its prefix and loses the rest.
+- An AWS access key ID (`AKIA` or `ASIA`), which keeps its prefix.
+- The `user:password@` part of an `http` or `https` URL, which becomes `***:***@`.
+
+A secret printed under a name none of these match is not masked. Mark such an output `sensitive`
+in Terraform, or keep the value out of plan output, so the plan never prints it.
 
 ## Which stacks a change plans
 
